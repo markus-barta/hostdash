@@ -255,6 +255,24 @@ for (const host of ["csb0", "csb1"]) {
   }
 }
 
+// HOSTD-89: intentionally retired csb1 services must not appear as host faults.
+{
+  const config = vm.runInNewContext(`${await readFile(join(repoRoot, "hosts/csb1/config.js"), "utf8")}\nwindow.HOSTDASH_CONFIG`, { window: {} });
+  for (const [name, binding] of [
+    ["Janus placeholder", "janus-placeholder"],
+    ["Janus transactiond", "janus-managed-transactiond"],
+    ["Janus host agent", "janus-managed-host-agent.service"],
+    ["Pharos provisioning", "pharos-provisioning-executor.timer"],
+    ["Pharos retirement", "pharos-retirement-executor.timer"],
+    ["GitHub runner", "github-runner-csb1-hausv.service"],
+    ["HAUSV snapshot", "hausv-backup-snapshot.timer"],
+  ]) {
+    const remaining = config.services.filter(service =>
+      service.name === name || service.container === binding || service.unit === binding);
+    check(`(HOSTD-89) csb1 has no retired ${name} card or binding`, remaining.length === 0, remaining);
+  }
+}
+
 // ── the rest of the truth model, so a refactor cannot quietly loosen it ────────
 {
   const passive = core.serviceModel({ container: "mosquitto", passive: true }, null);
