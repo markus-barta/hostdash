@@ -109,12 +109,12 @@ await assert.rejects(vm.runInNewContext(`(async () => { ${chrome}\n${startup} })
 }), error => error === missingConfig);
 checks += 1;
 
-async function boot(hash, selected) {
+async function boot(hash, selected, pageOrigin = "http://hsb0.lan") {
   const replaced = [];
   const listeners = new Map();
   let renders = 0;
   let finished = false;
-  const location = { hash, replace: url => replaced.push(url) };
+  const location = { hash, origin: pageOrigin, replace: url => replaced.push(url) };
   const run = vm.runInNewContext(`(async () => { ${source}\n${startup}\nrenderBoard(); })()`, {
     URL,
     window: { location, addEventListener: (event, handler) => listeners.set(event, handler) },
@@ -131,6 +131,15 @@ equal(initial.replaced[0], `${origin}#/diagram2/view/a%2Fb/c`, "initial replacem
 equal(initial.replaced.length, 1, "one initial replacement");
 equal(initial.renders, 0, "forwarding suspends startup before the board can render");
 equal(initial.finished, false, "blocked navigation suspends startup");
+for (const hash of ["#/devices", "#main"]) {
+  const board = await boot(hash, config, "http://hausnetz.lan");
+  equal(board.finished, true, `same-origin ${hash} finishes startup`);
+  equal(board.renders, 1, `same-origin ${hash} allows board rendering`);
+  equal(board.replaced.length, 0, `same-origin ${hash} has no replacement`);
+  board.location.hash = "#/settings";
+  equal(board.listeners.get("hashchange")(), false, "same-origin hashchange does not forward");
+  equal(board.replaced.length, 0, "same-origin hashchange has no replacement");
+}
 for (const hash of ["#main", "#/topology"]) {
   const board = await boot(hash, config);
   equal(board.finished, true, `${hash} finishes startup`);

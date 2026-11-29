@@ -275,6 +275,8 @@ languages. The round-4 smoke check answers the same-origin path service itself
 running row; the word stays `Down` / `Unreachable`, and the tile and row labels name
 the code, in both languages.
 
+`scripts/test-legacy-hash.mjs` checks legacy hash targets, config isolation, and startup/hashchange behavior (including same-origin rollback), while the browser smoke check intercepts forwards and verifies that nonmatching hashes and other boards stay put.
+
 ## Host Status Artifact
 
 The board reads `./status/status.json` from the same origin, written on the host

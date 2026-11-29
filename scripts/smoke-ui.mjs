@@ -2226,7 +2226,11 @@ try {
     };
     const until = async (check, label) => {
       for (let i = 0; i < 160; i += 1) {
-        if (await check()) return;
+        try {
+          if (await check()) return;
+        } catch (error) {
+          if (!/Execution context was destroyed|Cannot find context/.test(error.message)) throw error;
+        }
         await sleep(50);
       }
       throw new Error(`Legacy hash check timed out: ${label}`);

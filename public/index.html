@@ -1938,6 +1938,7 @@ try {
 function forwardLegacyHash() {
   const target = legacyHashTarget(window.location.hash, CONFIG);
   if (!target) return false;
+  if (new URL(target).origin === window.location.origin) return false;
   window.location.replace(target);
   return true;
 }
