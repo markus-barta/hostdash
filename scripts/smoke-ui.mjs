@@ -57,8 +57,8 @@ const defaults = {
     httpCard: "NCPS",
   },
   hsb1: {
-    cards: 27,
-    total: 27,
+    cards: 28,
+    total: 28,
     audience: "operator",
     density: "list",
     searchName: "Plex",
