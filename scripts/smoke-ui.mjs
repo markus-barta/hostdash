@@ -178,6 +178,8 @@ const defaults = {
     // value is the container that alone may light the card.
     staticServices: {
       "INSPR site": "inspr-www",
+      Pharos: "pharosd",
+      "PAIMOS site": "paimos-www",
     },
     truthContainer: "csb1-docmost-db-1",
     truthCard: "Docmost Postgres",
@@ -362,6 +364,25 @@ async function serveDirectory(root, control = { manifest: "normal" }) {
       response.end("bad request");
       return;
     }
+    if (name === "index.html") control.documents?.push(request.url);
+    if (name === "fixture-signin") {
+      control.signInTargets?.push({ url: request.url, dest: request.headers["sec-fetch-dest"] || "empty" });
+      response.writeHead(200, { "content-type": "text/javascript" });
+      response.end("void 0;");
+      return;
+    }
+    const mode = control.files?.[name];
+    if (mode === "redirect") {
+      response.writeHead(302, { location: "/fixture-signin" });
+      response.end();
+      return;
+    }
+    if (mode === "network") { request.socket.destroy(); return; }
+    if (mode === "missing" || mode === "invalid") {
+      response.writeHead(mode === "missing" ? 404 : 200, { "content-type": name.endsWith(".js") ? "text/javascript" : "application/json" });
+      response.end(name.endsWith(".js") ? "void 0;" : "invalid JSON");
+      return;
+    }
     if (name === "manifest.json" && control.manifest === "hang") return;
     if (name === "manifest.json" && control.manifest === "body") {
       response.writeHead(200, { "content-type": "application/json; charset=utf-8" });
@@ -380,7 +401,7 @@ async function serveDirectory(root, control = { manifest: "normal" }) {
           : name.endsWith(".json")
             ? "application/json; charset=utf-8"
             : "application/octet-stream";
-      response.writeHead(200, { "content-type": type });
+      response.writeHead(200, { "content-type": type, ...(name === "index.html" && control.cacheDocument ? { "cache-control": "public, max-age=86400, immutable" } : {}) });
       response.end(file);
     } catch {
       response.writeHead(404);
@@ -388,7 +409,10 @@ async function serveDirectory(root, control = { manifest: "normal" }) {
     }
   });
 
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
   const address = server.address();
   return {
     url: `http://127.0.0.1:${address.port}/index.html`,
@@ -412,13 +436,17 @@ async function localPageUrl() {
     const manifest = manifestFromConfig(config);
     await writeFile(join(site, "manifest.json"), JSON.stringify(manifest, null, 2));
   }
-  const control = { manifest: "normal" };
+  const control = { manifest: "normal", files: {}, documents: [], signInTargets: [], cacheDocument: false };
   const server = await serveDirectory(site, control);
   const configSource = await readFile(join(site, "config.js"), "utf8");
   const manifestSource = manifestMode ? await readFile(join(site, "manifest.json"), "utf8") : null;
   return {
     url: server.url,
     setManifest: mode => { control.manifest = mode; },
+    setFile: (name, mode) => { control.files[name] = mode; },
+    cacheDocument: () => { control.cacheDocument = true; },
+    documents: () => [...control.documents],
+    signInTargets: () => [...control.signInTargets],
     // Probe disabled in the config (`probe: false`) on every active service, in
     // whichever source this board reads its services from. `false` restores it.
     setProbeDisabled: async disabled => {
@@ -500,13 +528,35 @@ browser.stdout.resume();
 let browserLog = "";
 browser.stderr.on("data", chunk => { browserLog = (browserLog + chunk).slice(-4000); });
 let browserExit = null;
-browser.on("exit", code => { browserExit = code; });
+let browserExited = false;
+browser.on("exit", (code, signal) => { browserExited = true; browserExit = code ?? signal; });
+browser.on("error", error => { browserExited = true; browserExit = error.message; });
+let ws;
+
+function waitForBrowserExit(ms) {
+  if (browserExited) return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => { clearTimeout(timer); browser.off("exit", done); resolve(); };
+    const timer = setTimeout(done, ms);
+    browser.once("exit", done);
+  });
+}
 
 async function cleanup() {
-  browser.kill("SIGTERM");
-  await new Promise(resolve => setTimeout(resolve, 150));
-  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
-  await localPage?.cleanup?.();
+  try { ws?.close(); } catch { /* a connection that never opened still needs cleanup */ }
+  // Only signal the child this run spawned, never a port owner or a process name.
+  if (!browserExited) browser.kill("SIGTERM");
+  await waitForBrowserExit(1000);
+  if (!browserExited) browser.kill("SIGKILL");
+  await waitForBrowserExit(1000);
+  browser.unref();
+  browser.stdout.destroy();
+  browser.stderr.destroy();
+  try {
+    await localPage?.cleanup?.();
+  } finally {
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 120 });
+  }
 }
 
 // A cold browser on a CI runner can take well over 8 s to open its DevTools port.
@@ -543,9 +593,15 @@ try {
   const page = pages.find(item => item.type === "page");
   if (!page) throw new Error("No browser page target found");
 
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  ws = new WebSocket(page.webSocketDebuggerUrl);
   let id = 0;
   const pending = new Map();
+  // <cdp-close>
+  ws.onclose = () => {
+    for (const { reject } of pending.values()) reject(new Error("CDP socket closed"));
+    pending.clear();
+  };
+  // </cdp-close>
   const exceptions = [];
   // Every subresource the page itself loads must be same-origin or inline (AC8). Probe
   // fetches go to the configured services by design and are not counted here.
@@ -579,12 +635,13 @@ try {
     ws.onopen = resolve;
   });
 
-  // Enabled only during the legacy-hash checks below.
+  // Enabled during navigation-sensitive sections and browser shutdown below.
   let sendTimeoutMs = 0;
+  // <cdp-send>
   function send(method, params = {}) {
     const messageId = ++id;
-    ws.send(JSON.stringify({ id: messageId, method, params }));
     return new Promise((resolve, reject) => {
+      if (ws.readyState !== WebSocket.OPEN) return reject(new Error("CDP socket is not open"));
       const timeoutMs = sendTimeoutMs;
       const timer = timeoutMs ? setTimeout(() => {
         pending.delete(messageId);
@@ -594,8 +651,11 @@ try {
         resolve: result => { clearTimeout(timer); resolve(result); },
         reject: error => { clearTimeout(timer); reject(error); },
       });
+      try { ws.send(JSON.stringify({ id: messageId, method, params })); }
+      catch (error) { pending.get(messageId).reject(error); pending.delete(messageId); }
     });
   }
+  // </cdp-send>
 
   async function value(expression) {
     const result = await send("Runtime.evaluate", {
@@ -617,12 +677,18 @@ try {
   // (an answer with that status code; legible to the page only same-origin). The
   // board's own files always go to the test server.
   const pageOrigin = new URL(pageUrl).origin;
+  // <signin-probe-predicate>
   const appFile = url => {
     try {
       const u = new URL(url);
       return u.origin === pageOrigin && /^\/(index\.html|config\.js|manifest\.json|status\/status\.json)?$/.test(u.pathname);
     } catch { return false; }
   };
+  // CDP reports the manual redirect's target too; it is not a service probe.
+  // Exclude only this exact fixture URL, leaving every other non-app fetch counted.
+  const fixtureSignInTarget = url => url === new URL("/fixture-signin", pageOrigin).href;
+  const serviceProbe = url => !appFile(url) && !fixtureSignInTarget(url);
+  // </signin-probe-predicate>
   let probePolicy = null;
   const heldRequests = [];
   const answer = (requestId, action) => (action === "ok" || /^http:\d{3}$/.test(action)
@@ -630,15 +696,16 @@ try {
     : action === "fail" ? send("Fetch.failRequest", { requestId, errorReason: "ConnectionRefused" })
       : send("Fetch.continueRequest", { requestId })).catch(() => {}); // the page may have given up on it already
   onPaused = ({ requestId, request }) => {
-    const action = appFile(request.url) || !probePolicy ? "continue" : probePolicy(request.url);
+    // Fixtures only: the default refuses foreign probes before they reach a host.
+    // Let the fixture server observe an actual redirect follow, if one occurs.
+    const action = appFile(request.url) || (localPage && fixtureSignInTarget(request.url)) ? "continue" : probePolicy ? probePolicy(request.url)
+      : !localPage || new URL(request.url).origin === pageOrigin ? "continue" : "fail";
     if (action === "hold") heldRequests.push(requestId);
     else answer(requestId, action);
   };
   const controlProbes = async policy => {
-    if (policy && !probePolicy) await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
     if (!policy && probePolicy) {
       await releaseHeld("fail");
-      await send("Fetch.disable");
     }
     probePolicy = policy;
   };
@@ -657,6 +724,7 @@ try {
   await send("Page.enable");
   await send("Runtime.enable");
   await send("Network.enable");
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*" }] });
   await send("Input.setIgnoreInputEvents", { ignore: false });
   // Must land before the page's own module script runs, hence addScriptToEvaluateOnNewDocument
   // rather than an injected tag. Compresses the ~60 s production sweep to something a test
@@ -2329,11 +2397,136 @@ try {
     if (exceptions.length) throw new Error(`Runtime exceptions during legacy hash checks: ${exceptions.join("; ")}`);
   }
 
+  // HOSTD-93: real manual redirect responses, never a mocked Response.type. All
+  // redirects stay on the local fixture server; every service probe is intercepted.
+  const signInChecks = [];
+  if (localPage) {
+    sendTimeoutMs = 10000;
+    await controlProbes(() => "fail");
+    // <signin-navigation>
+    const contextChanged = error => /Execution context was destroyed|Cannot find (default execution )?context|Inspected target navigated or closed/.test(error.message);
+    const until = async (expression, label) => {
+      for (let i = 0; i < 200; i++) {
+        try { if (await value(expression)) return; }
+        catch (error) {
+          if (!contextChanged(error)) throw error;
+        }
+        await sleep(50);
+      }
+      throw new Error(`Sign-in check timed out: ${label}`);
+    };
+    let documentSequence = 0;
+    const inNewDocument = async navigate => {
+      const marker = `hostd93-${++documentSequence}`;
+      // This script only runs in a NEW document. Neither a matching error message
+      // nor a sign-in button in the previous document can satisfy the next check.
+      const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", {
+        source: `window.__hostdashSignInDocument = ${JSON.stringify(marker)};`,
+      });
+      try {
+        try { await navigate(); }
+        catch (error) {
+          // A click that navigates may destroy its own Runtime.evaluate context.
+          if (!contextChanged(error)) throw error;
+        }
+        await until(`window.__hostdashSignInDocument === ${JSON.stringify(marker)} && !!document.documentElement && document.readyState !== "loading"`, "new sign-in document");
+      } finally {
+        await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+      }
+    };
+    const load = async lang => {
+      if (await value("location.hash") !== "") throw new Error("Sign-in reload retained a fragment");
+      await value(`localStorage.setItem("hostdash.lang", ${JSON.stringify(lang)})`);
+      await inNewDocument(() => send("Page.reload", { ignoreCache: true }));
+    };
+    // </signin-navigation>
+    // HOSTD-92 may leave a legacy fragment in the previous document. Force a clean
+    // document just as loadHash does, before any reload in this section.
+    await send("Page.navigate", { url: "about:blank" });
+    const cleanUrl = new URL(pageUrl);
+    cleanUrl.hash = "";
+    await inNewDocument(() => send("Page.navigate", { url: cleanUrl.href }));
+    if (await value("location.hash") !== "") throw new Error("Sign-in checks must start without a fragment");
+    for (const lang of ["en", "de"]) {
+      const strings = allStrings[lang];
+      for (const file of ["config.js", "manifest.json"]) {
+        for (const mode of ["redirect", "missing", "network", "invalid"]) {
+          // Neither source is usable, so only a real redirect may offer sign-in.
+          localPage.setFile("config.js", "missing");
+          localPage.setFile("manifest.json", "missing");
+          localPage.setFile(file, mode);
+          const before = exceptions.length;
+          await load(lang);
+          const expected = mode === "redirect" ? strings.signInExpired : strings.configMissing;
+          await until(`document.querySelector(".hero-h")?.textContent === ${JSON.stringify(expected)}`, `${lang} ${file} ${mode}`);
+          if (mode === "redirect") {
+            const short = await value(`({ buttons: document.querySelectorAll(".page button").length, fact: document.querySelector(".hero-sub")?.textContent, cards: document.querySelectorAll("#services [data-item]").length, skip: !!document.querySelector('.skip') })`);
+            if (short.buttons !== 1 || short.fact !== strings.signInFact || short.cards || short.skip) throw new Error(`Invalid short sign-in page: ${JSON.stringify(short)}`);
+            await value(`document.querySelector('.page button').focus(); localStorage.setItem('hostdash.lang', ${JSON.stringify(lang === "en" ? "de" : "en")}); window.dispatchEvent(new StorageEvent('storage', { key: 'hostdash.lang', storageArea: localStorage }));`);
+            if (!(await value("document.activeElement === document.querySelector('.page button')"))) throw new Error("Short page lost button focus on language change");
+          }
+          // Ordinary configuration failures deliberately keep the pre-existing error.
+          const added = exceptions.splice(before);
+          if (added.some(text => !text.includes("HostDash config.js is missing and no valid manifest.json is available"))) throw new Error(`Unexpected config error: ${added.join("; ")}`);
+          signInChecks.push(`${lang} ${file} ${mode}`);
+        }
+      }
+      localPage.setFile("config.js", "normal");
+      localPage.setFile("manifest.json", "normal");
+      await localPage.writeStatus({ [expected.truthContainer]: { running: true } });
+      localPage.setFile("status/status.json", "normal");
+      await load(lang);
+      await until('document.documentElement?.dataset.hostTruth === "live"', "start live");
+      const probeStart = fetchRequests.filter(serviceProbe).length;
+      for (let i = 0; i < 100 && fetchRequests.filter(serviceProbe).length === probeStart; i++) await sleep(50);
+      if (fetchRequests.filter(serviceProbe).length === probeStart) throw new Error("No service probes before sign-in expiry");
+      localPage.setFile("status/status.json", "redirect");
+      await until(`document.getElementById("truthLabel")?.textContent === ${JSON.stringify(strings.signInExpired)}`, "expired running board");
+      await sleep(200); // allow already in-flight probes to settle after expiry
+      const blocked = await value(`({ headline: document.getElementById("heroH")?.textContent, buttons: document.querySelectorAll('[data-act="signIn"]').length, lit: [...document.querySelectorAll('#services [data-item]')].filter(item => item.dataset.l !== 'off').length, text: document.getElementById("truthRow")?.textContent })`);
+      if (blocked.headline !== strings.noHostStatus || blocked.buttons !== 1 || blocked.lit || blocked.text.includes(strings.tr_probes)) throw new Error(`Sign-in fabricated evidence: ${JSON.stringify(blocked)}`);
+      const pausedProbes = fetchRequests.filter(serviceProbe).length;
+      await sleep(sweepMs + 500);
+      if (fetchRequests.filter(serviceProbe).length !== pausedProbes) throw new Error("Service probes continued after sign-in expiry");
+      if (localPage.signInTargets().some(hit => hit.dest === "empty")) throw new Error("Product finding: the page fetched the fixture sign-in redirect target (observed by fixture server)");
+      const announcement = await value('document.getElementById("heroLive").textContent');
+      if (announcement.includes("..") || announcement.split(strings.signInExpired).length !== 2) throw new Error(`Invalid sign-in announcement: ${announcement}`);
+      localPage.setFile("status/status.json", "normal");
+      await until('document.documentElement?.dataset.hostTruth === "live" && !document.querySelector(\'[data-act="signIn"]\')', "automatic recovery");
+      for (let i = 0; i < 100 && fetchRequests.filter(serviceProbe).length === pausedProbes; i++) await sleep(50);
+      if (fetchRequests.filter(serviceProbe).length === pausedProbes) throw new Error("Service probes did not resume after sign-in recovery");
+      for (const mode of ["missing", "network", "invalid"]) {
+        localPage.setFile("status/status.json", mode);
+        await load(lang); // no retained artifact from a previous successful read
+        await until(`document.getElementById("truthLabel")?.textContent === ${JSON.stringify(mode === "missing" ? strings.tr_none : strings.tr_unusable)}`, `ordinary status ${mode}`);
+        if (await value('!!document.querySelector(\'[data-act="signIn"]\')')) throw new Error(`False sign-in claim for status ${mode}`);
+        signInChecks.push(`${lang} status ${mode}`);
+      }
+      signInChecks.push(`${lang} status redirect and recovery`);
+      localPage.setFile("status/status.json", "normal");
+    }
+    // A cached document cannot swallow the action: observe a new document request
+    // at the fixture server, with the original query and fragment preserved.
+    localPage.cacheDocument();
+    localPage.setFile("status/status.json", "redirect");
+    await inNewDocument(() => send("Page.navigate", { url: `${pageUrl}?keep=1#main` }));
+    await until('!!document.querySelector(\'[data-act="signIn"]\')', "cache navigation action");
+    const before = localPage.documents().length;
+    await inNewDocument(() => value('document.querySelector(\'[data-act="signIn"]\').click()'));
+    await until('document.documentElement?.dataset.configSource && !location.search.includes("_hostdash_signin=") && location.search.includes("keep=1") && location.hash === "#main"', "cache-busting navigation and query cleanup");
+    if (localPage.documents().length <= before || !localPage.documents().at(-1).includes("_hostdash_signin=")) throw new Error("Sign-in action reused a cached document");
+    signInChecks.push("sign-in action requested a fresh document, query and fragment preserved");
+    if (localPage.signInTargets().some(hit => hit.dest === "empty")) throw new Error("Product finding: the page fetched the fixture sign-in redirect target (observed by fixture server)");
+    signInChecks.push("fixture server received no fetch requests for the sign-in redirect target");
+    if (exceptions.length) throw new Error(`Runtime exceptions during sign-in checks: ${exceptions.join("; ")}`);
+  }
+
   console.log(
     JSON.stringify({ host, pageUrl, initial, pathOnlySample, truthStates, httpStates, round2, mobileLayout, densityState, themeState, blockedTheme,
       searchState, firstEscape, escapeState, defaultLanguage, fallbackLanguage, persistedLanguage, retainedState,
-      localizedSearch, sharedLanguage, legacyHashes }, null, 2),
+      localizedSearch, sharedLanguage, legacyHashes, signInChecks }, null, 2),
   );
+  sendTimeoutMs = 2000;
   await send("Browser.close").catch(() => {});
 } finally {
   await cleanup();

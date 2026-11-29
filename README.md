@@ -100,10 +100,25 @@ the evidence: it is re-worded when the host status expires (then only this brows
 failed check is left) and dismissed when the service stops or recovers.
 
 The board re-reads `status.json` and re-probes about every 60 s. A probe that is
-still in flight is never replaced or discarded by the next sweep, so its result
+still in flight is not replaced or discarded by an ordinary sweep, so its result
 always lands, and a re-check keeps the previous answer on screen (`aria-busy`)
 instead of flickering. A single failed read of `status.json` keeps the last
 artifact while it is younger than five minutes; after that it is ignored.
+
+A manual same-origin redirect (`opaqueredirect`) while reading a board file means
+sign-in expired. Without configuration the page shows that fact and a sign-in
+button. On a running board the status line offers the same action; cards show no
+host status with a sign-in reason. Expiry clears probe results and queued probes;
+late results are ignored. A same-origin JSON read's 404 or 2xx response clears expiry, even
+when JSON parsing fails; network errors and 5xx leave it in place. Probes resume
+once expiry clears, and missing or invalid files show their ordinary diagnostic.
+The button navigates to the current page with a fresh `_hostdash_signin` query
+value, preserving other query values and the outgoing fragment so a cached document
+cannot satisfy the navigation. Plain redirects preserve the fragment; an interactive
+login form may lose it. After a successful board start, the temporary query value is
+removed from the address bar. Pharos and PAIMOS site on csb1 use `probe: false` because
+their CORP policy blocks browser probes; their links remain and host status alone
+can light their cards.
 
 ### Presentation fields
 
@@ -341,6 +356,8 @@ Before pushing or redeploying, run:
 scripts/check-package.sh
 node scripts/test-evidence.mjs
 node scripts/test-claims.mjs
+node scripts/test-legacy-hash.mjs
+node scripts/test-signin.mjs
 node scripts/url-sweep.mjs
 node scripts/test-url-sweep.mjs
 node --check scripts/smoke-ui.mjs

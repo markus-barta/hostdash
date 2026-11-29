@@ -114,8 +114,8 @@ async function boot(hash, selected, pageOrigin = "http://hsb0.lan") {
   const listeners = new Map();
   let renders = 0;
   let finished = false;
-  const location = { hash, origin: pageOrigin, replace: url => replaced.push(url) };
-  const run = vm.runInNewContext(`(async () => { ${source}\n${startup}\nrenderBoard(); })()`, {
+  const location = { href: `${pageOrigin}/${hash}`, hash, origin: pageOrigin, replace: url => replaced.push(url) };
+  const run = vm.runInNewContext(`(async () => { ${source}\n${cut(html, "clearSignInQuery")}\n${startup}\nrenderBoard(); })()`, {
     URL,
     window: { location, addEventListener: (event, handler) => listeners.set(event, handler) },
     document: { documentElement: { dataset: {} } },

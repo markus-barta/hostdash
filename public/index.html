@@ -184,6 +184,8 @@ html[data-theme="dark"] .seg button[aria-pressed="true"]::before{background:#5A5
 
 /* ── page frame ──────────────────────────────────────────────────────────── */
 .page{max-width:120rem;margin:0 auto;padding:0 var(--pad) 2rem}
+.signin-expired{margin-top:.875rem}
+.signin-expired .hero-sub + .btn{margin-top:1rem}
 
 /* header: who this board is about */
 .top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem 1.5rem;padding:.875rem 0 .75rem}
@@ -669,7 +671,7 @@ const STRINGS = {
     ev_jobFailed: "host: last run {when} failed", ev_jobFailedUndated: "host: last run failed",
     ev_jobOk: "host: last run {when}, ok", ev_jobOkUndated: "host: last run ok",
     ev_checking: "checking", ev_none: "no evidence",
-    ev_whyStale: "status file too old", ev_whyMissing: "no status file", ev_whyUnlisted: "not in the status file",
+    ev_whyStale: "status file too old", ev_whyMissing: "no status file", ev_whySignIn: "sign-in expired", ev_whyUnlisted: "not in the status file",
     ev_whyUnbound: "no host binding and no web UI", ev_whyStatic: "browser check disabled in the config",
     today: "today", yesterday: "yesterday",
     h_checking: "Checking services …",
@@ -731,6 +733,10 @@ const STRINGS = {
     nEmpty: "Add the first service to the board config (window.HOSTDASH_CONFIG.services).",
     blankF: "The first service will appear here once it is set up.", blankO: "The config has no service yet.",
     configMissing: "This board has no usable configuration.",
+    signInExpired: "Sign-in expired",
+    signInFact: "Sign in again to read this board's files.",
+    signIn: "Sign in again",
+    noHostStatus: "No host status available",
     fLegend: "What the lights mean", fHost: "Host", fHelp: "Help",
     lg_on: "lit green: the host reports it running or its last run ok, or the service reports itself healthy", lg_ring: "green ring: reached from this browser, no host report",
     lg_split: "green in an amber ring: running per host, not reachable from here",
@@ -780,7 +786,7 @@ const STRINGS = {
     ev_jobFailed: "Gerät: letzter Lauf {when} fehlgeschlagen", ev_jobFailedUndated: "Gerät: letzter Lauf fehlgeschlagen",
     ev_jobOk: "Gerät: letzter Lauf {when}, erfolgreich", ev_jobOkUndated: "Gerät: letzter Lauf erfolgreich",
     ev_checking: "wird geprüft", ev_none: "kein Beleg",
-    ev_whyStale: "Statusdatei zu alt", ev_whyMissing: "keine Statusdatei", ev_whyUnlisted: "nicht in der Statusdatei",
+    ev_whyStale: "Statusdatei zu alt", ev_whyMissing: "keine Statusdatei", ev_whySignIn: "Anmeldung abgelaufen", ev_whyUnlisted: "nicht in der Statusdatei",
     ev_whyUnbound: "keine Gerätezuordnung und keine Weboberfläche", ev_whyStatic: "Browserprüfung in der Konfiguration abgeschaltet",
     today: "heute", yesterday: "gestern",
     h_checking: "Dienste werden geprüft …",
@@ -842,6 +848,10 @@ const STRINGS = {
     nEmpty: "Den ersten Dienst in der Board-Konfiguration eintragen (window.HOSTDASH_CONFIG.services).",
     blankF: "Hier erscheint der erste Dienst, sobald er eingerichtet ist.", blankO: "Die Konfiguration enthält noch keinen Dienst.",
     configMissing: "Für diese Übersicht gibt es keine nutzbare Konfiguration.",
+    signInExpired: "Anmeldung abgelaufen",
+    signInFact: "Erneut anmelden, um die Dateien dieser Übersicht zu lesen.",
+    signIn: "Erneut anmelden",
+    noHostStatus: "Kein Gerätestatus verfügbar",
     fLegend: "Was die Lichter bedeuten", fHost: "Gerät", fHelp: "Hilfe",
     lg_on: "leuchtet grün: das Gerät meldet, dass der Dienst läuft oder zuletzt erfolgreich lief, oder der Dienst meldet sich selbst als gesund", lg_ring: "grüner Ring: von diesem Browser erreicht, kein Gerätestatus",
     lg_split: "grün mit gelbem Ring: läuft laut Gerät, von hier nicht erreichbar",
@@ -1119,7 +1129,7 @@ const EvidenceCore = (() => {
     return { s, l: "off", word: null, vars: {}, src: "", ev: [{ key: "ev_none" }, { key: why }], hostOk: null, run: null };
   }
 
-  // ctx: { truth: "live"|"stale"|"none"|"checking", status, probe: settled result|null }
+  // ctx: { truth: "live"|"stale"|"none"|"checking"|"signin", status, probe: settled result|null }
   //
   // Every verdict also carries `run`: the host row's running state (true/false), or null
   // when the artifact has no valid row. Sentences count "running" from it, never from the
@@ -1138,6 +1148,9 @@ const EvidenceCore = (() => {
 
   function deriveFrom(svc, ctx) {
     const truth = ctx.truth;
+    // Authentication blocks the board's evidence sources, not the services. Ignore
+    // even late probe results from the previous sweep until file access returns.
+    if (truth === "signin") return noEvidence(svc, truth, "unknown", "ev_whySignIn");
     const status = truth === "live" && isObj(ctx.status) ? ctx.status : null;
     const row = hostEntry(status, svc);
     const run = row && !row.malformed ? row.running : null;
@@ -1314,6 +1327,21 @@ const EvidenceCore = (() => {
     let pumpTimer = null;
     let seq = 0;
     let started = 0;
+    let generation = 0;
+    const active = new Map();
+
+    // Expiry invalidates the entire old sweep, including late fetch settlements.
+    function clear() {
+      generation += 1;
+      if (pumpTimer !== null) cancel(pumpTimer);
+      pumpTimer = null;
+      queue.length = 0;
+      queued.clear();
+      results.clear();
+      inflight.clear();
+      for (const stop of active.values()) stop();
+      active.clear();
+    }
 
     // The first request of a sweep only arms the pump (on the next tick), so the whole
     // sweep's requests queue up first and drain `batch` at a time. HOSTD-83 gate r1: a
@@ -1338,6 +1366,7 @@ const EvidenceCore = (() => {
 
     function run(key, url) {
       const id = ++seq;
+      const epoch = generation;
       started += 1;
       inflight.add(key);
       const controller = makeController ? makeController() : null;
@@ -1350,7 +1379,7 @@ const EvidenceCore = (() => {
         }, timeoutMs);
       });
       const fetched = Promise.resolve()
-        .then(() => fetchImpl(url, { mode: "no-cors", cache: "no-store", ...(controller ? { signal: controller.signal } : {}) }))
+        .then(() => epoch === generation ? fetchImpl(url, { mode: "no-cors", cache: "no-store", ...(controller ? { signal: controller.signal } : {}) }) : null)
         .then(
           // Same-origin responses are readable: a 403/404/502 from this dashboard's own
           // nginx is a failure, not reachability. Opaque (cross-origin) responses only
@@ -1358,8 +1387,17 @@ const EvidenceCore = (() => {
           response => (response && response.type === "basic" && !response.ok) ? { ok: false, kind: "http", code: response.status } : { ok: true, kind: "ok" },
           () => ({ ok: false, kind: "network" }),
         );
-      Promise.race([fetched, timedOut]).then(result => {
+      let discard;
+      const discarded = new Promise(resolve => { discard = resolve; });
+      active.set(id, () => {
         cancel(timer);
+        try { controller?.abort(); } catch { /* already settled */ }
+        discard(null);
+      });
+      Promise.race([fetched, timedOut, discarded]).then(result => {
+        cancel(timer);
+        active.delete(id);
+        if (epoch !== generation) return;
         inflight.delete(key);
         const previous = results.get(key);
         if (!previous || previous.seq < id) results.set(key, { ...result, seq: id });
@@ -1369,6 +1407,7 @@ const EvidenceCore = (() => {
 
     return {
       request,
+      clear,
       result: key => results.get(key) || null,
       pending: key => inflight.has(key) || queued.has(key),
       stats: () => ({ inflight: inflight.size, queued: queue.length, started }),
@@ -1435,6 +1474,7 @@ const Claims = (() => {
   const faultWord = (c, ev) => ev.s === "down" && Number.isInteger(ev.vars?.code) ? c.t("httpStatus", { code: ev.vars.code }) : c.t(ev.word, ev.vars);
 
   function headline(m, c) {
+    if (c.truth.key === "signInExpired") return c.t("noHostStatus");
     const f = m.family;
     switch (m.v) {
       case "empty": return c.t(f ? "h_emptyF" : "h_emptyO");
@@ -1470,6 +1510,7 @@ const Claims = (() => {
   }
 
   function subline(m, c) {
+    if (c.truth.key === "signInExpired") return c.t("signInFact");
     const f = m.family;
     const probed = m.list.filter(item => item.probeUrl).length;
     switch (m.v) {
@@ -1658,21 +1699,54 @@ const MANIFEST_URL = window.HOSTDASH_MANIFEST_URL || "./manifest.json";
 // The manifest is optional and config.js is already loaded, so the board never waits
 // longer than this for it (HOSTD-83 gate r2: a stalled response left it uninitialized).
 const MANIFEST_DEADLINE_MS = 3000;
+let signInBlocked = false;
+
+function signInUrl(href) {
+  const url = new URL(href);
+  // A fresh document URL bypasses even a fresh immutable cache entry. Preserve the
+  // board's path, other query values and outgoing hash. Plain redirects preserve
+  // the fragment; an interactive login form may lose it.
+  url.searchParams.set("_hostdash_signin", crypto.getRandomValues(new Uint32Array(4)).join("-"));
+  return url.href;
+}
+
+function signInAgain() {
+  window.location.assign(signInUrl(window.location.href));
+}
+
+function clearSignInQuery() {
+  const url = new URL(window.location.href);
+  if (!url.searchParams.has("_hostdash_signin")) return;
+  url.searchParams.delete("_hostdash_signin");
+  window.history.replaceState(window.history.state, "", url.href);
+}
 
 // One bounded read for every same-origin JSON the board depends on: the request AND the
 // body finish within `ms`, or the read rejects. The abort stops the transfer; the race
 // holds even where a fetch or body read ignores its signal.
-function readJsonWithin(url, ms) {
+function readJsonWithin(url, ms, json = true) {
   const controller = new AbortController();
   let timer = 0;
+  let timedOut = false;
   const deadline = new Promise((resolve, reject) => {
     timer = setTimeout(() => {
+      timedOut = true;
       try { controller.abort(); } catch { /* already settled */ }
       reject(new Error(`no complete answer within ${ms} ms`));
     }, ms);
   });
-  const read = fetch(url, { cache: "no-store", signal: controller.signal })
-    .then(async response => response.ok ? { ok: true, data: await response.json() } : { ok: false, status: response.status });
+  const read = fetch(url, { cache: "no-store", redirect: "manual", signal: controller.signal })
+    .then(async response => {
+      if (timedOut) return { ok: false };
+      const sameOrigin = new URL(url, window.location.href).origin === window.location.origin;
+      if (response.type === "opaqueredirect" && sameOrigin) {
+        return { ok: false, signInExpired: true };
+      }
+      // JSON headers alone can prove access has returned, even if parsing fails.
+      // Network failures and 5xx do not establish that the proxy let us through.
+      if (json && sameOrigin && (response.ok || (response.type === "basic" && response.status === 404))) signInBlocked = false;
+      return response.ok ? { ok: true, data: json ? await response.json() : null } : { ok: false, status: response.status };
+    });
   return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
 }
 
@@ -1802,6 +1876,7 @@ function manifestToConfig(manifest) {
 async function loadManifestConfig() {
   try {
     const read = await readJsonWithin(MANIFEST_URL, MANIFEST_DEADLINE_MS);
+    signInBlocked ||= read.signInExpired === true;
     if (!read.ok) return null;
     return manifestToConfig(read.data);
   } catch (error) {
@@ -1830,6 +1905,18 @@ async function loadHostdashConfig() {
       presentation: cleanPresentation(fallback.presentation),
       contact: cleanContact(fallback.contact),
     };
+  }
+  // The script tag cannot expose a redirect response. Only when no configuration
+  // loaded, check its exact (possibly package-stamped) URL without executing it again.
+  try {
+    const url = document.querySelector('script[src^="./config.js"]').src;
+    const read = await readJsonWithin(url, MANIFEST_DEADLINE_MS, false);
+    signInBlocked ||= read.signInExpired === true;
+  } catch { /* missing files and ordinary read errors keep the existing message */ }
+  if (signInBlocked) {
+    const error = new Error("sign-in expired");
+    error.signInExpired = true;
+    throw error;
   }
   throw new Error("HostDash config.js is missing and no valid manifest.json is available");
 }
@@ -1896,15 +1983,22 @@ async function readHostStatus() {
   try {
     // Bounded: a half-open connection must not stall every later sweep on old states.
     const read = await readJsonWithin(STATUS_URL, 4000);
+    if (read.signInExpired) {
+      signInBlocked = true;
+      lastGoodArtifact = null;
+      return { state: "none", key: "signInExpired" };
+    }
     if (!read.ok) {
       lastGoodArtifact = null;
-      return { state: "none", key: "noArtifact" };
+      return { state: "none", key: signInBlocked ? "signInExpired" : "noArtifact" };
     }
+    signInBlocked = false;
     const data = read.data;
     const verdict = EvidenceCore.judgeArtifact(data, Date.now(), STATUS_MAX_AGE_MS);
     lastGoodArtifact = verdict.state === "live" ? data : null;
     return verdict.state === "live" ? { ...verdict, data } : verdict;
   } catch {
+    if (signInBlocked) return { state: "none", key: "signInExpired" };
     // A transient read failure is not news about the host. The last good artifact stays
     // evidence exactly as long as its own age allows, then it is dropped like any other:
     // no flicker to "no evidence" and back on a single dropped request.
@@ -1932,6 +2026,26 @@ let CONFIG;
 try {
   CONFIG = await loadHostdashConfig();
 } catch (error) {
+  if (error.signInExpired) {
+    const page = document.querySelector(".page");
+    document.querySelector(".skip")?.remove();
+    const render = () => {
+      const hadFocus = page.contains(document.activeElement);
+      page.innerHTML = `<main class="hero signin-expired" id="main"><div class="hero-in"><div class="hero-txt"><h1 class="hero-h">${esc(t("signInExpired"))}</h1><p class="hero-sub">${esc(t("signInFact"))}</p><button type="button" class="btn primary">${esc(t("signIn"))}</button></div></div></main>`;
+      page.querySelector("button").addEventListener("click", signInAgain);
+      if (hadFocus) page.querySelector("button").focus({ preventScroll: true });
+    };
+    render();
+    window.addEventListener("storage", event => {
+      if (event.key === LANGUAGE_KEY || event.key === null) {
+        language = preferredLanguage();
+        document.documentElement.lang = language;
+        render();
+      }
+    });
+    // The short page has its own action; no board listeners or probes are installed.
+    await new Promise(() => {});
+  }
   document.getElementById("hero").innerHTML = `<div class="hero-in"><div class="hero-main"><span class="lens" aria-hidden="true"><span class="led" data-l="off"></span></span><div class="hero-txt"><h2 class="hero-h" id="heroH">${esc(t("configMissing"))}</h2><p class="hero-sub">${esc(error.message)}</p></div></div></div>`;
   throw error;
 }
@@ -1947,6 +2061,7 @@ window.addEventListener("hashchange", forwardLegacyHash);
 // no board rendering or status/service probes should follow a matching bookmark.
 if (forwardLegacyHash()) await new Promise(() => {});
 document.documentElement.dataset.configSource = CONFIG.__source || "unknown";
+clearSignInQuery();
 
 const PRESENTATION = objectOr(CONFIG.presentation);
 const CONTACT = CONFIG.contact || null;
@@ -1986,7 +2101,7 @@ const prober = EvidenceCore.createProber({
 
 function refresh(service) {
   if (!service) return;
-  EV.set(service.key, EvidenceCore.derive(service.model, { truth: TRUTH.state, status: HOST_STATUS, probe: prober.result(service.key) }));
+  EV.set(service.key, EvidenceCore.derive(service.model, { truth: TRUTH.key === "signInExpired" ? "signin" : TRUTH.state, status: HOST_STATUS, probe: prober.result(service.key) }));
   paintItem(service);
 }
 
@@ -2174,6 +2289,7 @@ function headline(m) {
 const subline = m => Claims.subline(m, speaker());
 
 function truthTitle() {
+  if (TRUTH.key === "signInExpired") return t("noHostStatus");
   const live = TRUTH.state === "live";
   const settled = TRUTH.state !== "checking";
   let detail = "";
@@ -2189,7 +2305,8 @@ function truthHTML(m) {
   let kind = TRUTH.state;
   let main;
   let sub;
-  if (!m.n) { kind = "none"; main = esc(t("tr_empty")); sub = esc(t("tr_emptySub")); }
+  if (TRUTH.key === "signInExpired") { main = esc(t("signInExpired")); sub = esc(t("noHostStatus")); }
+  else if (!m.n) { kind = "none"; main = esc(t("tr_empty")); sub = esc(t("tr_emptySub")); }
   else if (TRUTH.state === "checking") { main = esc(t("tr_checking")); sub = esc(t("tr_checkingSub")); }
   else if (TRUTH.state === "live") { main = `${esc(t("tr_live"))} · <span data-live="age"></span>`; sub = '<span data-live="next"></span>'; }
   else if (TRUTH.state === "stale") { main = '<span data-live="staleChip"></span>'; sub = esc(t("tr_ignored")); }
@@ -2197,7 +2314,7 @@ function truthHTML(m) {
   return `<div class="truth" id="truthRow" data-t="${kind}" title="${esc(truthTitle())}">
     <svg class="cd" viewBox="0 0 36 36" aria-hidden="true"><circle class="trk" cx="18" cy="18" r="14.5"/><circle class="arc" cx="18" cy="18" r="14.5" pathLength="100" stroke-dasharray="0 100"/></svg>
     <span class="truth-t now"><b id="truthLabel">${main}</b><span>${sub}</span></span>
-    <span class="truth-t chk" aria-hidden="true"><b>${esc(t("tr_checking"))}</b><span>${esc(t("tr_checkingSub"))}</span></span></div>`;
+    <span class="truth-t chk" aria-hidden="true"><b>${esc(t("tr_checking"))}</b><span>${esc(t("tr_checkingSub"))}</span></span>${TRUTH.key === "signInExpired" ? button("signIn", t("signIn"), "reload") : ""}</div>`;
 }
 
 function panelHTML(m) {
@@ -2213,6 +2330,7 @@ const button = (act, label, iconName, { cls = "", key = "", fk = "" } = {}) =>
   `<button type="button" class="btn${cls ? ` ${cls}` : ""}" data-act="${act}" data-fk="${act}${key ? `-${esc(key)}` : ""}${fk ? `-${fk}` : ""}"${key ? ` data-key="${esc(key)}"` : ""}>${iconName ? icon(iconName) : ""}<span>${esc(label)}</span></button>`;
 
 function guideHTML(m) {
+  if (TRUTH.key === "signInExpired") return "";
   const said = Claims.guide(m, speaker());
   if (!said) return "";
   const actions = said.action === "reload" ? button("reload", t("reload"), "reload", { cls: "primary" })
@@ -2221,6 +2339,7 @@ function guideHTML(m) {
 }
 
 function attHTML(m) {
+  if (TRUTH.key === "signInExpired") return "";
   if (m.family) return "";
   const chips = m.v === "bad" ? [...m.bad, ...m.away] : m.v === "notice" ? m.away : m.v === "partial" ? [...m.reached, ...m.none] : [];
   if (chips.length) {
@@ -2257,7 +2376,7 @@ function renderHero(m) {
   if (had) refocusHero(fk);
   liveValues();
   const live = $("#heroLive");
-  const said = `${$("#heroH").textContent}. ${sub}`.trim();
+  const said = `${TRUTH.key === "signInExpired" ? `${t("signInExpired")}. ` : ""}${$("#heroH").textContent.replace(/[.!?]+$/, "")}. ${sub}`.trim();
   if (live.textContent !== said) live.textContent = said;
 }
 
@@ -2653,8 +2772,9 @@ async function sweep() {
     const warning = verdict.state === "stale" ? "stale" : "";
     if (warning && warning !== lastTruthWarning) console.warn(`[hostdash] status artifact is stale (${verdict.ageSec}s) — ignoring`);
     lastTruthWarning = warning;
+    if (verdict.key === "signInExpired") prober.clear();
     SERVICES.forEach(service => {
-      if (service.model.probeUrl) prober.request(service.key, service.model.probeUrl);
+      if (verdict.key !== "signInExpired" && service.model.probeUrl) prober.request(service.key, service.model.probeUrl);
       refresh(service);
     });
     renderSummary();
@@ -2795,6 +2915,7 @@ document.addEventListener("click", event => {
     case "jump": return jumpTo(actor.dataset.key);
     case "clear": filter = "all"; store.set(wingKey, filter); setQuery(""); search.focus(); return;
     case "reload": return window.location.reload();
+    case "signIn": return signInAgain();
     case "reloadStatus": return sweep();
     case "retry": closeSheet(); return sweep();
     case "close": return closeSheet();
