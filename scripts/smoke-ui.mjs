@@ -197,7 +197,7 @@ const defaults = {
       MinIO: { container: "minio" },
       Pharos: { container: "pharosd" },
       Aithema: { unit: "aithema-workspace.service" },
-      "WEG Portal": { container: "hausv-org" },
+      "WEG Portal (pause page)": { container: "csb1-hausv-pause-1" },
       "hausv-alerts": { unit: "hausv-alerts.timer" },
       "INSPR site": { container: "inspr-www" },
       "PAIMOS site": { container: "paimos-www" },

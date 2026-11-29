@@ -287,6 +287,40 @@ for (const host of ["csb0", "csb1"]) {
   }
 }
 
+// HOSTD-90: the pause page has its own host evidence; the old portal app is retired.
+{
+  const config = vm.runInNewContext(`${await readFile(join(repoRoot, "hosts/csb1/config.js"), "utf8")}\nwindow.HOSTDASH_CONFIG`, { window: {} });
+  const service = config.services.find(service => service.name === "WEG Portal (pause page)");
+  check("(HOSTD-90) csb1 has the WEG Portal pause-page card", Boolean(service), service);
+  if (service) {
+    const target = core.resolveTarget(service, `https://${config.host.fqdn}/`);
+    const model = core.serviceModel(service, target);
+    check("(HOSTD-90) the pause-page card is passive, with no link or browser probe",
+      service.passive === true && !("url" in service) && !("port" in service)
+        && target === null && model.probeUrl === null, { service, target, model });
+    check("(HOSTD-90) the card has the pause container, exact retired-portal purpose and no-portal foot",
+      service.container === "csb1-hausv-pause-1"
+        && service.purpose === "Pause page for jhw22.hausv.org; the old portal app is retired"
+        && service.foot === "no portal", service);
+    for (const ctx of [{ truth: "none", status: null }, live(artifact())]) {
+      const derived = core.derive(model, ctx);
+      check(`(HOSTD-90) the pause page without a host row (${ctx.truth}) claims nothing`,
+        derived.l === "off" && derived.word === null && derived.src === "", derived);
+    }
+    for (const [running, state, led, word] of [
+      [true, "running", "on", "status_running"],
+      [false, "stopped", "bad", "status_stopped"],
+    ]) {
+      const derived = core.derive(model, live(artifact({ containers: { "csb1-hausv-pause-1": { running } } })));
+      check(`(HOSTD-90) pause container running=${running}: ${state} from host`,
+        derived.s === state && derived.l === led && derived.word === word && derived.src === "host", derived);
+      const oldOnly = core.derive(model, live(artifact({ containers: { "hausv-org": { running } } })));
+      check(`(HOSTD-90) the old portal row running=${running} cannot vouch for the pause page`,
+        oldOnly.l === "off" && oldOnly.word === null && oldOnly.src === "" && !core.runsPerHost(oldOnly), oldOnly);
+    }
+  }
+}
+
 // HOSTD-89: intentionally retired csb1 services must not appear as host faults.
 {
   const config = vm.runInNewContext(`${await readFile(join(repoRoot, "hosts/csb1/config.js"), "utf8")}\nwindow.HOSTDASH_CONFIG`, { window: {} });
