@@ -255,7 +255,7 @@ for (const host of ["csb0", "csb1"]) {
   }
 }
 
-// HOSTD-90: the pause page has its own host evidence; the portal is on hold.
+// HOSTD-90: the pause page has its own host evidence; the old portal app is retired.
 {
   const config = vm.runInNewContext(`${await readFile(join(repoRoot, "hosts/csb1/config.js"), "utf8")}\nwindow.HOSTDASH_CONFIG`, { window: {} });
   const service = config.services.find(service => service.name === "WEG Portal (pause page)");
@@ -266,8 +266,10 @@ for (const host of ["csb0", "csb1"]) {
     check("(HOSTD-90) the pause-page card is passive, with no link or browser probe",
       service.passive === true && !("url" in service) && !("port" in service)
         && target === null && model.probeUrl === null, { service, target, model });
-    check("(HOSTD-90) the card names the pause container and makes no portal claim",
-      service.container === "csb1-hausv-pause-1" && service.foot === "pause page · no portal", service);
+    check("(HOSTD-90) the card has the pause container, exact retired-portal purpose and no-portal foot",
+      service.container === "csb1-hausv-pause-1"
+        && service.purpose === "Pause page for jhw22.hausv.org; the old portal app is retired"
+        && service.foot === "no portal", service);
     for (const ctx of [{ truth: "none", status: null }, live(artifact())]) {
       const derived = core.derive(model, ctx);
       check(`(HOSTD-90) the pause page without a host row (${ctx.truth}) claims nothing`,

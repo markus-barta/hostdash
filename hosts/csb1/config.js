@@ -39,7 +39,7 @@ window.HOSTDASH_CONFIG = {
     { wing: "platforms", name: "MinIO", container: "minio", purpose: "Object storage console for app attachments", icon: "box", url: "https://minio.barta.cm/", port: ":443" },
     { wing: "platforms", name: "Pharos", container: "pharosd", purpose: "Fleet status dashboard and beacon receiver", icon: "radar", url: "https://flow.inspr.at/pharos", port: ":443" },
     { wing: "platforms", name: "Aithema", unit: "aithema-workspace.service", purpose: "INSPR Flow workspace, the flow.inspr.at landing", icon: "workflow", url: "https://flow.inspr.at/aithema", port: ":443" },
-    { wing: "platforms", name: "WEG Portal (pause page)", container: "csb1-hausv-pause-1", purpose: "hausv-org is on hold; jhw22.hausv.org shows the pause page", icon: "house", passive: true, foot: "pause page · no portal" },
+    { wing: "platforms", name: "WEG Portal (pause page)", container: "csb1-hausv-pause-1", purpose: "Pause page for jhw22.hausv.org; the old portal app is retired", icon: "house", passive: true, foot: "no portal" },
     { wing: "platforms", name: "hausv-alerts", unit: "hausv-alerts.timer", purpose: "Pages on HAUSV snapshot, health and app signals", icon: "bell-ring", passive: true, foot: "5 min timer · alerts" },
 
     { wing: "sites", name: "INSPR site", container: "inspr-www", purpose: "Public INSPR web presence", icon: "globe", url: "https://www.inspr.at/", port: ":443", status: "external", note: "Public site sends CORP same-origin; browser probes from HostDash are intentionally disabled" },
