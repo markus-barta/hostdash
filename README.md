@@ -130,6 +130,10 @@ palette: { accent: "blue" },                            // "blue", "graphite" or
 A nixcfg manifest carries services but no presentation; the board's own `config.js`
 still supplies `presentation` and `contact` when its `slug` matches.
 
+`legacyHash: { origin: "http://hausnetz.lan/" }` in hsb0's `config.js` forwards old hausnetz route hashes on load and hash changes, preserving the hash exactly.
+The origin must be a canonical HTTP(S) origin root with a trailing slash and no credentials, query or fragment.
+Absent or malformed fields disable forwarding; manifest boards ignore it.
+
 Remembered in `localStorage`: `hostdash.lang` and `hostdash.theme` (origin-wide),
 and per board `hostdash.<board>.wing`, `.zoom`, `.zoomMode` and `.density`.
 

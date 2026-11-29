@@ -553,10 +553,12 @@ try {
   const fetchRequests = [];
   // Set by the probe control below while it intercepts requests (CDP Fetch domain).
   let onPaused = null;
+  let onRequestedNavigation = null;
 
   ws.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.method === "Fetch.requestPaused") onPaused?.(message.params);
+    if (message.method === "Page.frameRequestedNavigation") onRequestedNavigation?.(message.params);
     if (message.method === "Runtime.exceptionThrown") {
       exceptions.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text || "exception");
     }
@@ -2201,10 +2203,99 @@ try {
     throw new Error(`The page loaded resources from elsewhere: ${foreignResources.join("; ")}`);
   }
 
+  // HOSTD-92: observe the full fragment in Page's navigation event (HTTP omits it),
+  // and hold the corresponding document at Fetch's request stage. No destination
+  // or service request reaches the network during these checks.
+  const legacyHashes = {};
+  if (localPage) {
+    await releaseHeld("fail");
+    await controlProbes(() => "fail");
+    const previousPaused = onPaused;
+    const navigations = [];
+    const blocked = [];
+    let loadFetchStart = 0;
+    onRequestedNavigation = event => {
+      if (/^https?:/.test(event.url) && new URL(event.url).origin !== pageOrigin) navigations.push(event.url);
+    };
+    onPaused = ({ requestId, request, resourceType }) => {
+      if (resourceType === "Document" && new URL(request.url).origin !== pageOrigin) {
+        blocked.push({ requestId, url: request.url });
+      } else {
+        answer(requestId, appFile(request.url) ? "continue" : "fail");
+      }
+    };
+    const until = async (check, label) => {
+      for (let i = 0; i < 160; i += 1) {
+        if (await check()) return;
+        await sleep(50);
+      }
+      throw new Error(`Legacy hash check timed out: ${label}`);
+    };
+    const releaseNavigation = async () => {
+      for (const request of blocked.splice(0)) {
+        await send("Fetch.failRequest", { requestId: request.requestId, errorReason: "Aborted" });
+      }
+    };
+    const loadHash = async hash => {
+      await releaseNavigation();
+      // Force a document load; navigating to another fragment alone tests hashchange.
+      await send("Page.navigate", { url: "about:blank" });
+      navigations.length = 0;
+      const url = new URL(pageUrl);
+      url.hash = hash;
+      loadFetchStart = fetchRequests.length;
+      await send("Page.navigate", { url: url.href });
+      return url.href;
+    };
+    const stays = async hash => {
+      const url = await loadHash(hash);
+      await until(() => value(`location.href === ${JSON.stringify(url)} && document.querySelectorAll("#services [data-item]").length > 0`), hash);
+      await sleep(150);
+      if (blocked.length || navigations.length || await value("location.href") !== url) {
+        throw new Error(`Legacy hash unexpectedly forwarded: ${JSON.stringify({ host, hash, navigations, blocked })}`);
+      }
+      legacyHashes[hash] = "stays";
+    };
+    const forwarded = async hash => {
+      await until(() => blocked.length > 0 && navigations.length > 0, `forward ${hash}`);
+      const target = `http://hausnetz.lan/${hash}`;
+      if (navigations.length !== 1 || navigations[0] !== target || blocked.length !== 1 ||
+          blocked[0].url.split("#")[0] !== "http://hausnetz.lan/") {
+        throw new Error(`Legacy hash target mismatch: ${JSON.stringify({ target, navigations, blocked })}`);
+      }
+      legacyHashes[hash] = target;
+    };
+    try {
+      if (host === "hsb0" && !manifestMode) {
+        const hash = "#/diagram2/view/a%2Fb/c";
+        await loadHash(hash);
+        await forwarded(hash);
+        const cards = await value('document.querySelectorAll("#services [data-item]").length');
+        const startedProbes = fetchRequests.slice(loadFetchStart).filter(url => new URL(url).pathname !== "/manifest.json");
+        if (cards || startedProbes.length) {
+          throw new Error(`Legacy hash rendered/probed before forwarding: ${JSON.stringify({ cards, startedProbes })}`);
+        }
+        await stays("#main");
+        await stays("#/topology");
+        const laterHash = "#/smarthome?group=room&search=a";
+        await value(`location.hash = ${JSON.stringify(laterHash)}`);
+        await forwarded(laterHash);
+      } else {
+        // Every other real board (and manifest mode) keeps an old hausnetz hash.
+        await stays("#/devices");
+      }
+    } finally {
+      await releaseNavigation();
+      onRequestedNavigation = null;
+      onPaused = previousPaused;
+    }
+    if (exceptions.length) throw new Error(`Runtime exceptions during legacy hash checks: ${exceptions.join("; ")}`);
+  }
+
   console.log(
     JSON.stringify({ host, pageUrl, initial, pathOnlySample, truthStates, httpStates, round2, mobileLayout, densityState, themeState, blockedTheme,
       searchState, firstEscape, escapeState, defaultLanguage, fallbackLanguage, persistedLanguage, retainedState,
-      localizedSearch, sharedLanguage }, null, 2),
+      localizedSearch, sharedLanguage, legacyHashes }, null, 2),
   );
   await send("Browser.close").catch(() => {});
 } finally {

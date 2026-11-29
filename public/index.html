@@ -902,6 +902,30 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
+// <legacy-hash>
+// HOSTD-92: hausnetz's old routes are a decision only. Preserve the entire hash,
+// including its encoding; only the configured origin can supply the destination.
+function legacyHashTarget(hash, config) {
+  try {
+    if (!config || typeof config !== "object" || Array.isArray(config) ||
+        config.__source === "manifest-json" || config.schema === "inspr.hostdash.config.v1") return null;
+    const legacy = config.legacyHash;
+    if (!legacy || typeof legacy !== "object" || Array.isArray(legacy)) return null;
+    const destination = legacy.origin;
+    if (typeof destination !== "string") return null;
+    const origin = new URL(destination);
+    // Require a canonical HTTP(S) origin root, including its trailing slash. This
+    // also rejects credentials, paths, queries, fragments and URL parser repairs.
+    if (!["http:", "https:"].includes(origin.protocol) || origin.username || origin.password ||
+        destination !== `${origin.origin}/`) return null;
+    if (typeof hash !== "string" || !/^#\/*(?:(?:overview|inbox|activity|sheets|devices|wiring|diagram|diagram2|inventory|map|building|settings|help|releases)(?:\/|$)|smarthome(?:\/|\?|$))/i.test(hash)) return null;
+    return destination + hash;
+  } catch {
+    return null;
+  }
+}
+// </legacy-hash>
+
 // <evidence-core>
 // ── EVIDENCE CORE (HOSTD-7, HOSTD-10, HOSTD-12, HOSTD-81, HOSTD-83) ─────────────
 //
@@ -1911,6 +1935,16 @@ try {
   document.getElementById("hero").innerHTML = `<div class="hero-in"><div class="hero-main"><span class="lens" aria-hidden="true"><span class="led" data-l="off"></span></span><div class="hero-txt"><h2 class="hero-h" id="heroH">${esc(t("configMissing"))}</h2><p class="hero-sub">${esc(error.message)}</p></div></div></div>`;
   throw error;
 }
+function forwardLegacyHash() {
+  const target = legacyHashTarget(window.location.hash, CONFIG);
+  if (!target) return false;
+  window.location.replace(target);
+  return true;
+}
+window.addEventListener("hashchange", forwardLegacyHash);
+// Navigation is asynchronous. Suspend startup even if the navigation is blocked;
+// no board rendering or status/service probes should follow a matching bookmark.
+if (forwardLegacyHash()) await new Promise(() => {});
 document.documentElement.dataset.configSource = CONFIG.__source || "unknown";
 
 const PRESENTATION = objectOr(CONFIG.presentation);
