@@ -579,11 +579,21 @@ try {
     ws.onopen = resolve;
   });
 
+  // Enabled only during the legacy-hash checks below.
+  let sendTimeoutMs = 0;
   function send(method, params = {}) {
     const messageId = ++id;
     ws.send(JSON.stringify({ id: messageId, method, params }));
     return new Promise((resolve, reject) => {
-      pending.set(messageId, { resolve, reject });
+      const timeoutMs = sendTimeoutMs;
+      const timer = timeoutMs ? setTimeout(() => {
+        pending.delete(messageId);
+        reject(new Error(`CDP ${method} timed out after ${timeoutMs} ms`));
+      }, timeoutMs) : null;
+      pending.set(messageId, {
+        resolve: result => { clearTimeout(timer); resolve(result); },
+        reject: error => { clearTimeout(timer); reject(error); },
+      });
     });
   }
 
@@ -2208,12 +2218,14 @@ try {
   // or service request reaches the network during these checks.
   const legacyHashes = {};
   if (localPage) {
+    sendTimeoutMs = 10000;
     await releaseHeld("fail");
     await controlProbes(() => "fail");
     const previousPaused = onPaused;
     const navigations = [];
     const blocked = [];
     let loadFetchStart = 0;
+    let interceptionError = null;
     onRequestedNavigation = event => {
       if (/^https?:/.test(event.url) && new URL(event.url).origin !== pageOrigin) navigations.push(event.url);
     };
@@ -2221,15 +2233,28 @@ try {
       if (resourceType === "Document" && new URL(request.url).origin !== pageOrigin) {
         blocked.push({ requestId, url: request.url });
       } else {
-        answer(requestId, appFile(request.url) ? "continue" : "fail");
+        // Keep timeouts visible; canceled requests may already be gone.
+        const action = appFile(request.url)
+          ? send("Fetch.continueRequest", { requestId })
+          : send("Fetch.failRequest", { requestId, errorReason: "ConnectionRefused" });
+        action.catch(error => {
+          if (/^CDP .* timed out after /.test(error.message)) interceptionError ??= error;
+        });
       }
+    };
+    const evaluate = expression => {
+      if (blocked.length) {
+        throw new Error(`Legacy hash evaluation while navigation is held: ${JSON.stringify(blocked)}`);
+      }
+      return value(expression);
     };
     const until = async (check, label) => {
       for (let i = 0; i < 160; i += 1) {
+        if (interceptionError) throw interceptionError;
         try {
           if (await check()) return;
         } catch (error) {
-          if (!/Execution context was destroyed|Cannot find context/.test(error.message)) throw error;
+          if (!/Execution context was destroyed|Cannot find (default execution )?context|Inspected target navigated or closed/.test(error.message)) throw error;
         }
         await sleep(50);
       }
@@ -2253,9 +2278,9 @@ try {
     };
     const stays = async hash => {
       const url = await loadHash(hash);
-      await until(() => value(`location.href === ${JSON.stringify(url)} && document.querySelectorAll("#services [data-item]").length > 0`), hash);
+      await until(() => evaluate(`location.href === ${JSON.stringify(url)} && document.querySelectorAll("#services [data-item]").length > 0`), hash);
       await sleep(150);
-      if (blocked.length || navigations.length || await value("location.href") !== url) {
+      if (blocked.length || navigations.length || await evaluate("location.href") !== url) {
         throw new Error(`Legacy hash unexpectedly forwarded: ${JSON.stringify({ host, hash, navigations, blocked })}`);
       }
       legacyHashes[hash] = "stays";
@@ -2268,13 +2293,16 @@ try {
         throw new Error(`Legacy hash target mismatch: ${JSON.stringify({ target, navigations, blocked })}`);
       }
       legacyHashes[hash] = target;
+      // A held document navigation can stall Runtime.evaluate indefinitely. Abort
+      // it first; the old document remains, with startup still suspended.
+      await releaseNavigation();
     };
     try {
       if (host === "hsb0" && !manifestMode) {
         const hash = "#/diagram2/view/a%2Fb/c";
         await loadHash(hash);
         await forwarded(hash);
-        const cards = await value('document.querySelectorAll("#services [data-item]").length');
+        const cards = await evaluate('document.querySelectorAll("#services [data-item]").length');
         const startedProbes = fetchRequests.slice(loadFetchStart).filter(url => new URL(url).pathname !== "/manifest.json");
         if (cards || startedProbes.length) {
           throw new Error(`Legacy hash rendered/probed before forwarding: ${JSON.stringify({ cards, startedProbes })}`);
@@ -2282,17 +2310,22 @@ try {
         await stays("#main");
         await stays("#/topology");
         const laterHash = "#/smarthome?group=room&search=a";
-        await value(`location.hash = ${JSON.stringify(laterHash)}`);
+        await evaluate(`location.hash = ${JSON.stringify(laterHash)}`);
         await forwarded(laterHash);
       } else {
         // Every other real board (and manifest mode) keeps an old hausnetz hash.
         await stays("#/devices");
       }
     } finally {
-      await releaseNavigation();
-      onRequestedNavigation = null;
-      onPaused = previousPaused;
+      try {
+        await releaseNavigation();
+      } finally {
+        onRequestedNavigation = null;
+        onPaused = previousPaused;
+        sendTimeoutMs = 0;
+      }
     }
+    if (interceptionError) throw interceptionError;
     if (exceptions.length) throw new Error(`Runtime exceptions during legacy hash checks: ${exceptions.join("; ")}`);
   }
 
