@@ -22,6 +22,8 @@ jobs:
         run: node scripts/test-evidence.mjs
       - name: Claims (sentences per evidence, both audiences and languages; claim inventory)
         run: node scripts/test-claims.mjs
+      - name: Legacy hausnetz bookmarks (exact targets, config isolation, startup)
+        run: node scripts/test-legacy-hash.mjs
       - name: URL compatibility sweep against the frozen 7e4896d baseline
         run: node scripts/url-sweep.mjs
       - name: URL sweep after merge (main == this branch, no history); baseline byte-identical to 7e4896d

@@ -1,6 +1,7 @@
 window.HOSTDASH_CONFIG = {
   slug: "hsb0",
   storageKey: "hostdash.hsb0",
+  legacyHash: { origin: "http://hausnetz.lan/" },
   host: {
     name: "hsb0",
     role: "network core",

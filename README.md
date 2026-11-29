@@ -130,6 +130,10 @@ palette: { accent: "blue" },                            // "blue", "graphite" or
 A nixcfg manifest carries services but no presentation; the board's own `config.js`
 still supplies `presentation` and `contact` when its `slug` matches.
 
+`legacyHash: { origin: "http://hausnetz.lan/" }` in hsb0's `config.js` forwards old hausnetz route hashes on load and hash changes, preserving the hash exactly.
+The origin must be a canonical HTTP(S) origin root with a trailing slash and no credentials, query or fragment.
+Absent or malformed fields disable forwarding; manifest boards ignore it.
+
 Remembered in `localStorage`: `hostdash.lang` and `hostdash.theme` (origin-wide),
 and per board `hostdash.<board>.wing`, `.zoom`, `.zoomMode` and `.density`.
 
@@ -270,6 +274,8 @@ languages. The round-4 smoke check answers the same-origin path service itself
 (hsb0's hausnetz, hsb9's Fernsehaufnahmen): 502 without a host row, then 403 under a
 running row; the word stays `Down` / `Unreachable`, and the tile and row labels name
 the code, in both languages.
+
+`scripts/test-legacy-hash.mjs` checks legacy hash targets, config isolation, and startup/hashchange behavior (including same-origin rollback), while the browser smoke check intercepts forwards and verifies that nonmatching hashes and other boards stay put.
 
 ## Host Status Artifact
 
