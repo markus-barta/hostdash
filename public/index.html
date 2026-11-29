@@ -184,6 +184,8 @@ html[data-theme="dark"] .seg button[aria-pressed="true"]::before{background:#5A5
 
 /* ── page frame ──────────────────────────────────────────────────────────── */
 .page{max-width:120rem;margin:0 auto;padding:0 var(--pad) 2rem}
+.signin-expired{margin-top:.875rem}
+.signin-expired .hero-sub + .btn{margin-top:1rem}
 
 /* header: who this board is about */
 .top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.75rem 1.5rem;padding:.875rem 0 .75rem}
@@ -2029,7 +2031,7 @@ try {
     document.querySelector(".skip")?.remove();
     const render = () => {
       const hadFocus = page.contains(document.activeElement);
-      page.innerHTML = `<main class="hero" id="main"><div class="hero-in"><div class="hero-txt"><h1 class="hero-h">${esc(t("signInExpired"))}</h1><p class="hero-sub">${esc(t("signInFact"))}</p><button type="button" class="btn primary">${esc(t("signIn"))}</button></div></div></main>`;
+      page.innerHTML = `<main class="hero signin-expired" id="main"><div class="hero-in"><div class="hero-txt"><h1 class="hero-h">${esc(t("signInExpired"))}</h1><p class="hero-sub">${esc(t("signInFact"))}</p><button type="button" class="btn primary">${esc(t("signIn"))}</button></div></div></main>`;
       page.querySelector("button").addEventListener("click", signInAgain);
       if (hadFocus) page.querySelector("button").focus({ preventScroll: true });
     };
