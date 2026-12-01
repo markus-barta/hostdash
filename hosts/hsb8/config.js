@@ -1,6 +1,9 @@
 window.HOSTDASH_CONFIG = {
   slug: "hsb8",
   storageKey: "hostdash.hsb8",
+  noCard: [
+    "hsb8-home", // This board's own nginx container.
+  ],
   presentation: { audience: "family", density: "tiles" },
   contact: { name: "Markus" },
   host: {

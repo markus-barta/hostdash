@@ -22,11 +22,13 @@
 //       throw; "opens" needs this browser's own reachability evidence.
 //
 // Every check runs; failures are listed together and the exit code is 1.
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import vm from "node:vm";
+import { cut, stringsOf } from "./page-source.mjs";
 
 const repoRoot = resolve(new URL("..", import.meta.url).pathname);
+const hostsRoot = process.env.HOSTDASH_HOSTS || join(repoRoot, "hosts");
 // HOSTDASH_INDEX runs the checks against another copy of the page (e.g. the previous
 // commit's), which is how the PR shows each new check failing before its fix.
 const html = await readFile(process.env.HOSTDASH_INDEX || join(repoRoot, "public", "index.html"), "utf8");
@@ -52,6 +54,254 @@ const artifact = (sections = {}, ageSec = 0) => ({
   schema: "inspr.hostdash.status.v1", generated: now() - ageSec, containers: {}, units: {}, extras: {}, ...sections,
 });
 const live = status => ({ truth: "live", status });
+
+// HOSTD-95: inventory gaps do not change any service's evidence or board verdict.
+{
+  const config = { wings: [{ id: "ops" }], services: [{ wing: "ops", container: "bound" }, { wing: "ops", httpKey: "http-only", extra: "extra-only", unit: "unit-only" }], noCard: ["exception"] };
+  const status = artifact({ containers: {
+    zebra: { running: true }, alpha: { running: true }, bound: { running: true },
+    stopped: { running: false }, exception: { running: true },
+  } });
+  const names = (data = status, cfg = config) => core.unboundContainers(data, cfg, Date.now(), 300000);
+  const same = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
+  check("(HOSTD-95) leftover running containers are found and sorted", () => same(names(), ["alpha", "zebra"]));
+  check("(HOSTD-95) a container binding covers a running container", () => same(names(artifact({ containers: { bound: { running: true } } })), []));
+  check("(HOSTD-95) stopped containers are not gaps", () => same(names(artifact({ containers: { stopped: { running: false } } })), []));
+  check("(HOSTD-95) declared exceptions are not gaps", () => same(names(artifact({ containers: { exception: { running: true } } })), []));
+  for (const key of ["http-only", "extra-only", "unit-only"]) {
+    check(`(HOSTD-95) ${key} is not a container binding`, () => same(names(artifact({ containers: { [key]: { running: true } } })), [key]));
+  }
+  for (const row of [null, [], {}, { running: null }, { running: 1 }, { running: "true" }]) {
+    check(`(HOSTD-95) malformed container row ${JSON.stringify(row)} is ignored`, () => same(names(artifact({ containers: { bad: row, alpha: { running: true } } })), ["alpha"]));
+  }
+  const unusable = {
+    missing: null, malformed: "not JSON", array: [], schema: { ...status, schema: "unknown" },
+    timestamp: { ...status, generated: "Infinity" }, future: { ...status, generated: now() + 86400 },
+    stale: { ...status, generated: now() - 301 },
+    "missing containers": artifact({ containers: undefined }),
+    "malformed containers": artifact({ containers: [] }),
+  };
+  for (const [label, data] of Object.entries(unusable)) {
+    check(`(HOSTD-95) ${label} status yields no gaps and never throws`, () => same(names(data), []));
+  }
+  check("(HOSTD-95) invalid config list types are ignored", () => same(names(status, { services: false, noCard: {} }), ["alpha", "bound", "exception", "zebra"]));
+  check("(HOSTD-95) invalid config list entries are ignored", () => same(names(status, { services: [null, false, { container: 12 }], noCard: [null, {}, 12] }), ["alpha", "bound", "exception", "zebra"]));
+  const before = JSON.stringify({ status, config });
+  check("(HOSTD-95) inventory calculation preserves its inputs", () => { names(); return JSON.stringify({ status, config }) === before; });
+
+  // Run the shipped footer renderer with only its DOM destination replaced.
+  let createFooter, renderFooter;
+  try {
+    const source = [
+      stringsOf(html).source,
+      // esc's regex contains quotes; the lightweight cut() helper does not parse regexes.
+      html.match(/^const esc = .*;$/m)[0],
+      ...(html.match(/^let footCache = .*;$/m) || []),
+      ...["t", "localize", "isObject", "objectOr", "arrayOrEmpty", "metaPlain", "metaCode", "contactName", "renderFoot"].map(name => cut(html, name)),
+      'let CONFIG, HOST_STATUS, AUDIENCE, language, SERVICES; const CONTACT = null; const STATUS_PATH = "./status/status.json"; const STATUS_MAX_AGE_MS = 300000;',
+      `this.render = (config, status, lang, audience) => {
+        CONFIG = config; HOST_STATUS = status; language = lang; AUDIENCE = audience;
+        SERVICES = (() => { const WINGS = CONFIG.wings || []; ${cut(html, "SERVICES")} return SERVICES; })();
+        renderFoot(); return node.innerHTML;
+      };`,
+      cut(html, "renderLanguage"), cut(html, "applyTheme"),
+      'this.languageChange = next => { language = next; renderLanguage(); }; this.themeChange = applyTheme;',
+    ].join("\n");
+    createFooter = () => {
+      let value = "", writes = 0;
+      const node = { get innerHTML() { return value; }, set innerHTML(next) { value = next; writes++; } };
+      const root = { dataset: {}, style: { setProperty(key, value) { this[key] = value; } } };
+      const group = { dataset: {} };
+      const sandbox = {
+        EvidenceCore: core, Date, node, window: { location: new URL("http://board.test/") },
+        document: { documentElement: root },
+        $: selector => selector === "#foot" ? node : selector === "#groups" ? group : { setAttribute() {} },
+        renderChrome() {}, renderHost() {}, renderServices() {}, renderSummary() {}, tick() {}, heroCache: "",
+        currentTheme: () => "light", RAW_ACCENT: "blue", accentFor: () => ({ a: "accent", fill: "fill", on: "on" }), icon: () => "icon",
+      };
+      vm.runInNewContext(source, sandbox);
+      return { render: sandbox.render, languageChange: sandbox.languageChange, themeChange: sandbox.themeChange, root, writes: () => writes, output: () => value };
+    };
+    renderFooter = createFooter().render;
+  } catch (error) {
+    check("(HOSTD-95) shipped footer can render inventory", false, String(error));
+  }
+  const footer = (data = status, lang = "en", audience = "operator", cfg = config) => renderFooter(cfg, data, lang, audience);
+  const rowOf = output => output.match(/<dt>(Without a card|Ohne Karte)<\/dt><dd([^>]*)>([\s\S]*?)<\/dd>/);
+  check("(HOSTD-95 L1) an undeclared wing does not hide a running container from the footer", () => {
+    const cfg = { ...config, services: [...config.services, { wing: "typo", name: "Never rendered", container: "alpha" }] };
+    return rowOf(footer(status, "en", "operator", cfg))?.[3] === "alpha · zebra";
+  });
+  const smokeSource = await readFile(join(repoRoot, "scripts", "smoke-ui.mjs"), "utf8");
+  const smokeDefaults = vm.runInNewContext(`${cut(smokeSource, "defaults")}\ndefaults`);
+  const assertNoCardRow = vm.runInNewContext(`${cut(smokeSource, "assertNoCardRow")}\nassertNoCardRow`);
+  const smokeRows = output => {
+    const row = rowOf(output);
+    return row ? [{ label: row[1], value: row[3], className: row[2].match(/class="([^"]*)"/)?.[1] || "" }] : [];
+  };
+  for (const [lang, label] of [["en", "Without a card"], ["de", "Ohne Karte"]]) {
+    check(`(HOSTD-95) ${lang} operator footer has one neutral mono row with sorted names`, () => {
+      const output = footer(status, lang);
+      assertNoCardRow(smokeRows(output), lang, ["alpha", "zebra"]);
+      const row = rowOf(output);
+      return row?.[1] === label && row[2] === ' class="m"' && row[3] === "alpha · zebra"
+        && output.split(`<dt>${label}</dt>`).length === 2;
+    });
+    check(`(HOSTD-95) ${lang} family footer renders no inventory row`, () => {
+      const output = footer(status, lang, "family");
+      assertNoCardRow(smokeRows(output), lang, []);
+      return !rowOf(output);
+    });
+    check(`(HOSTD-95) ${lang} empty inventory renders no row`, () => {
+      const output = footer(artifact(), lang);
+      assertNoCardRow(smokeRows(output), lang, []);
+      return !rowOf(output);
+    });
+    for (const [label, data] of Object.entries(unusable)) {
+      check(`(HOSTD-95) ${lang} ${label} status renders no row`, () => !rowOf(footer(data, lang)));
+    }
+  }
+  check("(HOSTD-95) inventory container names are escaped in HTML", () => {
+    const output = footer(artifact({ containers: { '<img src=x onerror=alert(1)>': { running: true } } }));
+    return output.includes("&lt;img src=x onerror=alert(1)&gt;") && !output.includes("<img");
+  });
+
+  // A sweep must update (and remove) the row without a reload or language change.
+  // `check` is synchronous; exercise the async sweep explicitly.
+  try {
+    let board = createFooter();
+    const node = { dataset: {}, classList: { remove() {}, add() {} } };
+    let rows = "";
+    let nextStatus = status;
+    let audience = "operator";
+    const events = [];
+    const sandbox = {
+      clearTimeout() {}, setTimeout() { return 1; }, Date,
+      SWEEP_MS: 60000, sweepTimer: 0, sweepRunning: false, lastSweepAt: 0, nextSweepAt: 0,
+      sweepAnimTimer: 0, reducedMotion: () => true, document: { documentElement: node },
+      readHostStatus: async () => nextStatus ? { state: "live", data: nextStatus } : { state: "none" },
+      HOST_STATUS: null, TRUTH: {}, lastTruthWarning: "", SERVICES: [{ model: {} }],
+      refresh: () => events.push("card"), renderSummary: () => events.push("summary"),
+      renderFoot: () => { events.push("foot"); rows = board.render(config, sandbox.HOST_STATUS, "en", audience); },
+    };
+    vm.runInNewContext(`${cut(html, "sweep")}\nthis.run = sweep;`, sandbox);
+    await sandbox.run();
+    const present = Boolean(rowOf(rows));
+    await sandbox.run();
+    check("(HOSTD-95 M2) two identical sweeps write the footer once", board.writes() === 1, { writes: board.writes() });
+    check("(HOSTD-95 M2) sweep renders cards and summary before footer", events.join(",") === "card,summary,foot,card,summary,foot", events);
+    nextStatus = artifact({ containers: { changed: { running: true } } });
+    await sandbox.run();
+    check("(HOSTD-95 M2) a changed leftover list updates the cached footer", board.writes() === 2 && rowOf(rows)?.[3] === "changed");
+    nextStatus = null;
+    await sandbox.run();
+    check("(HOSTD-95) sweep adds and removes the inventory row", present && !rowOf(rows));
+
+    audience = "family";
+    board = createFooter();
+    sandbox.renderFoot();
+    const familyWrites = board.writes();
+    nextStatus = status;
+    await sandbox.run();
+    nextStatus = artifact({ containers: { changed: { running: true } } });
+    await sandbox.run();
+    check("(HOSTD-95 M2) a family footer is written once and never rewritten by sweeps", familyWrites === 1 && board.writes() === 1 && !rowOf(rows), { familyWrites, writes: board.writes() });
+
+    for (const audience of ["operator", "family"]) {
+      const localized = createFooter();
+      localized.render(config, status, "en", audience);
+      localized.languageChange("de");
+      check(`(HOSTD-95 M2) ${audience} language change updates the cached footer`, localized.writes() === 2
+        && localized.output().includes(stringsOf(html).value.de.fLegend)
+        && (audience === "family" ? !rowOf(localized.output()) : rowOf(localized.output())?.[1] === "Ohne Karte"));
+      const translated = localized.output();
+      for (const theme of ["dark", "light"]) {
+        localized.themeChange(theme);
+        check(`(HOSTD-95 M2) ${audience} ${theme} theme applies to the retained footer`, localized.root.dataset.theme === theme
+          && localized.root.style["--accent"] === "accent" && localized.output() === translated && localized.writes() === 2);
+      }
+    }
+  } catch (error) {
+    check("(HOSTD-95) sweep adds and removes the inventory row", false, String(error));
+  }
+
+  // Validate both manifest and config.js list paths using the page's actual cleaners.
+  try {
+    const sandbox = {};
+    vm.runInNewContext([
+      ...["isObject", "objectOr", "arrayOrEmpty", "cleanNoCard", "stringOr", "isLocalizable", "localizedOr", "cleanMeta", "cleanWings", "cleanServices", "cleanPresentation", "cleanContact", "manifestToConfig", "loadHostdashConfig"].map(name => cut(html, name)),
+      'let FALLBACK_CONFIG, manifestConfig = null; const loadManifestConfig = async () => manifestConfig;',
+      'this.manifest = manifestToConfig; this.load = (config, manifest) => { FALLBACK_CONFIG = config; manifestConfig = manifest ? manifestToConfig(manifest) : null; return loadHostdashConfig(); };',
+    ].join("\n"), sandbox);
+    const manifest = { schema: "inspr.hostdash.config.v1", version: 1, host: { name: "test" }, wings: [{ id: "ops", name: "Ops" }], services: [{ wing: "ops", name: "Test" }] };
+    for (const list of [["exception", null, {}, 42, ""], "exception", {}, null]) {
+      const want = Array.isArray(list) ? ["exception"] : [];
+      check(`(HOSTD-95) manifest validates noCard ${JSON.stringify(list)}`, () => same(sandbox.manifest({ ...manifest, noCard: list }).noCard, want));
+      const cleaned = await sandbox.load({ ...config, noCard: list });
+      check(`(HOSTD-95) config.js validates noCard ${JSON.stringify(list)}`, same(cleaned.noCard, want));
+    }
+    for (const [label, fallback, noCard, want] of [
+      ["same board merges both lists", { slug: "test", noCard: ["own"] }, ["sidecar"], ["own", "sidecar"]],
+      ["same board keeps fallback when manifest omits the list", { slug: "test", noCard: ["own"] }, undefined, ["own"]],
+      ["same board removes duplicate exceptions", { slug: "test", noCard: ["own", "own"] }, ["own", "sidecar"], ["own", "sidecar"]],
+      ["fallback without a slug follows same-board defaults", { noCard: ["own"] }, [], ["own"]],
+      ["different board never inherits exceptions", { slug: "other", noCard: ["own"] }, ["sidecar"], ["sidecar"]],
+      ["same board cleans fallback entries", { slug: "test", noCard: ["own", null, {}, 42, ""] }, [], ["own"]],
+      ["same board ignores a non-array fallback list", { slug: "test", noCard: "own" }, [], []],
+    ]) {
+      const cleaned = await sandbox.load(fallback, { ...manifest, noCard });
+      check(`(HOSTD-95 L4) ${label}`, same(cleaned.noCard, want), { actual: cleaned.noCard, want });
+    }
+  } catch (error) {
+    check("(HOSTD-95) config paths validate noCard", false, String(error));
+  }
+
+  const ownContainers = { csb0: "csb0-hostdash-1", csb1: "csb1-hostdash-1", hsb0: "hsb0-home", hsb1: "hsb1-home", hsb8: "hsb8-home", hsb9: "hsb9-home" };
+  for (const entry of (await readdir(hostsRoot, { withFileTypes: true })).filter(entry => entry.isDirectory()).sort((a, b) => a.name.localeCompare(b.name))) {
+    const host = entry.name;
+    const cfg = vm.runInNewContext(`${await readFile(join(hostsRoot, host, "config.js"), "utf8")}\nwindow.HOSTDASH_CONFIG`, { window: {} });
+    const noCard = cfg.noCard ?? [];
+    check(`(HOSTD-95 L3) ${host} noCard contains only non-empty strings`, Array.isArray(noCard) && noCard.every(name => typeof name === "string" && name.trim().length > 0), noCard);
+    check(`(HOSTD-95 L3) ${host} noCard has no duplicates`, Array.isArray(noCard) && new Set(noCard).size === noCard.length, noCard);
+    check(`(HOSTD-95 L3) ${host} source config noCard never overlaps a card container`, Array.isArray(noCard) && noCard.every(name => !cfg.services.some(service => service.container === name)), noCard);
+    const own = ownContainers[host];
+    if (own) {
+      check(`(HOSTD-95) ${host} covers its own board container`, noCard.includes(own));
+    }
+    if (host === "hsb0") {
+      const status = artifact({ containers: { [own]: { running: true } } });
+      check("(HOSTD-95 L3) hsb0 source board has no false own-container leftover via noCard", () => noCard.includes(own) && !rowOf(footer(status, "en", "operator", cfg)));
+      // These are the two literal substitutions in nixcfg's hsb0 package override.
+      const source = await readFile(join(hostsRoot, host, "config.js"), "utf8");
+      const anchors = [
+        ['url: "http://hsb0.lan/ops/", sameHost: true, path: "/ops/"', 'url: "http://hausnetz.lan/", sameHost: false, path: "/"'],
+        ['name: "In flight", purpose:', 'name: "In flight", container: "hsb0-home", purpose:'],
+      ];
+      check("(HOSTD-95 L3) hsb0 retains both downstream override anchors", anchors.every(([before]) => source.includes(before)));
+      const served = anchors.reduce((text, [before, after]) => text.replace(before, after), source);
+      const packaged = vm.runInNewContext(`${served}\nwindow.HOSTDASH_CONFIG`, { window: {} });
+      check("(HOSTD-95 L3) hsb0 served board binds its own container and has no false leftover", packaged.services.some(service => service.name === "In flight" && service.container === own) && packaged.noCard?.includes(own)
+        && !rowOf(footer(status, "en", "operator", packaged)));
+    }
+    if (host === "csb1") {
+      for (const name of ["hausv-next", "hausv-next-fixture-1", "hausv-next-fixture-smtp-1", "hausvogt", "hausvogt-pdfworker", "hausvogt-postgres", "hausvogt-worker"]) {
+        check(`(HOSTD-95) csb1 declares separate product exception ${name}`, cfg.noCard?.includes(name) && !cfg.services.some(service => service.container === name));
+      }
+    }
+    if (host === "csb0" || host === "hsb0") {
+      const count = host === "csb0" ? 15 : 19;
+      check(`(HOSTD-95) ${host} smoke card and rail counts match the new inventory`,
+        cfg.services.length === count && smokeDefaults[host].cards === count && smokeDefaults[host].total === count);
+      const name = host === "csb0" ? "Push relay" : "Joe household stager";
+      const container = host === "csb0" ? "paimos-push-relay-relay-1" : "joe-household-v2-stage";
+      const service = cfg.services.find(service => service.name === name);
+      check(`(HOSTD-95) ${host} has its new passive card and binding`, service?.container === container && service.passive === true && !service.url && !service.port);
+      check(`(HOSTD-95) ${host} card states its purpose and endpoint facts`, () => host === "csb0"
+        ? /PAIMOS.*notifications/.test(service.purpose) && /push.inspr.at.*:8080 internal.*API/.test(service.foot)
+        : service.purpose === "Builds the household v2 snapshots that joe-board-pusher posts" && service.foot === "network none · Unix socket · no web UI");
+    }
+  }
+}
 
 // ── (a) probes cannot be starved ─────────────────────────────────────────────
 {

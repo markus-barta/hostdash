@@ -1,6 +1,9 @@
 window.HOSTDASH_CONFIG = {
   slug: "hsb0",
   storageKey: "hostdash.hsb0",
+  noCard: [
+    "hsb0-home", // This board's own nginx container; nixcfg binds it to a card in the served board.
+  ],
   legacyHash: { origin: "http://hausnetz.lan/" },
   host: {
     name: "hsb0",
@@ -34,6 +37,7 @@ window.HOSTDASH_CONFIG = {
     { wing: "agents", name: "paper-desk-executor", container: "paper-desk-executor", purpose: "Paper order intents from tailnet desks", icon: "briefcase", passive: true, foot: "tailnet :8470 · API" },
     { wing: "agents", name: "agent-mailbox", container: "agent-mailbox", purpose: "Tailnet text mailbox for Amy and OPS", icon: "mail", passive: true, foot: "tailnet :8471 · API" },
     { wing: "agents", name: "joe-board-pusher", container: "joe-board-pusher", purpose: "Paper Gateway reports to the Joe board on csb0", icon: "radar", passive: true, foot: "30 s push · outbound only" },
+    { wing: "agents", name: "Joe household stager", container: "joe-household-v2-stage", purpose: "Builds the household v2 snapshots that joe-board-pusher posts", icon: "briefcase", passive: true, foot: "network none · Unix socket · no web UI" },
 
     { wing: "telemetry", name: "Speedtest Tracker", container: "speedtest-tracker", purpose: "Starlink WAN speed history and scheduled checks", icon: "logo-speedtest", url: "http://hsb0.lan:8765/", sameHost: true, port: ":8765" },
     { wing: "telemetry", name: "Uptime Kuma", unit: "uptime-kuma.service", purpose: "LAN service uptime checks and alerts", icon: "bell-ring", url: "http://hsb0.lan:3001/", sameHost: true, port: ":3001" },

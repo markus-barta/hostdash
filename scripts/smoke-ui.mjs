@@ -37,8 +37,8 @@ const manifestContractMode = manifestMode && host === "hsb1";
 // guidance, operator boards with an attention list.
 const defaults = {
   hsb0: {
-    cards: 18,
-    total: 18,
+    cards: 19,
+    total: 19,
     audience: "operator",
     density: "list",
     searchName: "AdGuard Home",
@@ -131,8 +131,8 @@ const defaults = {
     },
   },
   csb0: {
-    cards: 14,
-    total: 14,
+    cards: 15,
+    total: 15,
     audience: "operator",
     density: "list",
     searchName: "Node-RED",
@@ -156,6 +156,7 @@ const defaults = {
       Mosquitto: { container: "csb0-mosquitto-1" },
       "Uptime Kuma": { container: "csb0-uptime-kuma-1" },
       "Joe board": { container: "csb0-joe-board-1" },
+      "Push relay": { container: "paimos-push-relay-relay-1" },
       "pharos-beacon": { container: "pharos-beacon" },
       "ops-alerts": { unit: "ops-alerts.timer" },
       "fleet-heartbeat": { unit: "fleet-heartbeat.socket" },
@@ -317,6 +318,7 @@ function manifestFromConfig(config) {
     storageKey: config.storageKey,
     host: config.host,
     meta: [...(config.meta || []), { ignored: true }],
+    noCard: [...(config.noCard || []), null, 42, {}],
     palette: {
       name: "custom-hsb8",
       displayName: "Custom (hsb8)",
@@ -351,6 +353,18 @@ function manifestFromConfig(config) {
       },
     },
   };
+}
+
+// Also exercised without a browser by test-evidence.mjs against the shipped footer.
+function assertNoCardRow(rows, lang, names) {
+  if (!names.length) {
+    if (rows.length) throw new Error(`HOSTD-95 ${lang}: unexpected inventory row: ${JSON.stringify(rows)}`);
+    return;
+  }
+  const label = lang === "de" ? "Ohne Karte" : "Without a card";
+  if (rows.length !== 1 || rows[0].label !== label || rows[0].value !== names.join(" · ") || rows[0].className !== "m") {
+    throw new Error(`HOSTD-95 ${lang}: expected one neutral mono inventory row: ${JSON.stringify({ rows, names })}`);
+  }
 }
 
 // `control.manifest` makes the optional manifest misbehave (HOSTD-83 gate r2): "hang"
@@ -1141,6 +1155,54 @@ try {
         throw new Error(`Slow same-origin 404 was not reported as a visible Down (probe starved?): ${JSON.stringify({ slowPathMs, sweepMs, pathOnlySample })}`);
       }
     }
+  }
+
+  // HOSTD-95: only operator boards show fresh, unbound running containers. Rewrites
+  // exercise sweep updates; a language switch alone cannot make the check pass.
+  const noCardChecks = [];
+  if (truthCheck) {
+    await controlProbes(() => "fail");
+    const snapshot = () => value(`(() => ({
+      rows: [...document.querySelectorAll('#meta dt')]
+        .filter(node => ['Without a card', 'Ohne Karte'].includes(node.textContent))
+        .map(node => ({ label: node.textContent, value: node.nextElementSibling?.textContent,
+          className: node.nextElementSibling?.className })),
+      cards: document.querySelectorAll('#services [data-item]').length,
+      total: document.querySelector('.grp[data-wing="all"] .n')?.textContent,
+      verdict: document.documentElement.dataset.v,
+      headline: document.querySelector('#heroH')?.textContent,
+      attention: [...document.querySelectorAll('#hero .att-chip b')].map(node => node.textContent),
+      states: [...document.querySelectorAll('#services [data-item]')].map(node => [node.dataset.item, node.dataset.s, node.dataset.l]),
+    }))()`);
+    const base = {
+      [expected.truthContainer]: { running: false },
+      ...Object.fromEntries((hostConfig.noCard || []).map(name => [name, { running: true }])),
+      'smoke-stopped': { running: false }, 'smoke-malformed': { running: 'true' },
+    };
+    for (const lang of ['en', 'de']) {
+      await value(`document.querySelector('[data-language="${lang}"]').click()`);
+      await localPage.writeStatus(base);
+      await sampleBoard();
+      const without = await snapshot();
+      assertNoCardRow(without.rows, lang, []);
+      await localPage.writeStatus({ ...base, 'smoke-zebra': { running: true }, 'smoke-alpha': { running: true } });
+      await sampleBoard();
+      const withGaps = await snapshot();
+      assertNoCardRow(withGaps.rows, lang, family ? [] : ['smoke-alpha', 'smoke-zebra']);
+      const { rows: beforeRows, ...before } = without;
+      const { rows: afterRows, ...after } = withGaps;
+      if (JSON.stringify(before) !== JSON.stringify(after) || withGaps.cards !== expected.cards || withGaps.total !== String(expected.total)) {
+        throw new Error(`HOSTD-95 ${lang}: inventory changed card evidence, verdict, attention or counts: ${JSON.stringify({ before, after })}`);
+      }
+      await localPage.writeStatus(base);
+      await sampleBoard();
+      assertNoCardRow((await snapshot()).rows, lang, []);
+      noCardChecks.push({ lang, without: without.rows, withGaps: withGaps.rows, removedOnSweep: true });
+    }
+    await value(`document.querySelector('[data-language="en"]').click()`);
+    await localPage.writeStatus({ [expected.truthContainer]: { running: false } });
+    await controlProbes(null);
+    await sampleBoard();
   }
 
   // ── HOST TRUTH REFRESH (HOSTD-11) ───────────────────────────────────────────
@@ -2524,7 +2586,7 @@ try {
   console.log(
     JSON.stringify({ host, pageUrl, initial, pathOnlySample, truthStates, httpStates, round2, mobileLayout, densityState, themeState, blockedTheme,
       searchState, firstEscape, escapeState, defaultLanguage, fallbackLanguage, persistedLanguage, retainedState,
-      localizedSearch, sharedLanguage, legacyHashes, signInChecks }, null, 2),
+      localizedSearch, sharedLanguage, legacyHashes, signInChecks, noCardChecks }, null, 2),
   );
   sendTimeoutMs = 2000;
   await send("Browser.close").catch(() => {});

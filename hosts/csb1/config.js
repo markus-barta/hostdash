@@ -1,6 +1,16 @@
 window.HOSTDASH_CONFIG = {
   slug: "csb1",
   storageKey: "hostdash.csb1",
+  noCard: [
+    "csb1-hostdash-1", // This board's own nginx container.
+    "hausv-next", // Separate product; no cards on this board.
+    "hausv-next-fixture-1", // Separate product; no cards on this board.
+    "hausv-next-fixture-smtp-1", // Separate product; no cards on this board.
+    "hausvogt", // Separate product; no cards on this board.
+    "hausvogt-pdfworker", // Separate product; no cards on this board.
+    "hausvogt-postgres", // Separate product; no cards on this board.
+    "hausvogt-worker", // Separate product; no cards on this board.
+  ],
   host: {
     name: "csb1",
     role: "cloud apps",

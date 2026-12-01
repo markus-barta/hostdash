@@ -204,7 +204,7 @@ const sweepSandbox = {
   prober: { clear: () => events.push("clear"), request: key => events.push(key), result: () => ({ ok: false, kind: "http", code: 503 }) },
   document: { documentElement: { dataset: {} } }, reducedMotion: () => true,
   setTimeout: () => 1, clearTimeout() {}, SWEEP_MS: 1000,
-  paintItem() {}, renderSummary() {}, console,
+  paintItem() {}, renderSummary() {}, renderFoot() {}, console,
 };
 vm.runInNewContext(`let sweepTimer = 0, sweepRunning = false, lastSweepAt = 0, nextSweepAt = 0, lastTruthWarning = "", TRUTH = {}, HOST_STATUS = null;
   ${cut(html, "refresh")}\n${cut(html, "sweep")}\nthis.api = { sweep, refresh };`, sweepSandbox);
