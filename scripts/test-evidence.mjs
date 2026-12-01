@@ -229,19 +229,22 @@ const live = status => ({ truth: "live", status });
     oldOnly.l === "off" && oldOnly.src === "" && !core.runsPerHost(oldOnly), oldOnly);
 }
 
-// HOSTD-91: Nachtlicht needs its systemd row and the dedicated host HTTP probe.
-{
+// HOSTD-91, HOSTD-96: both lamp pages need their systemd row and the dedicated host HTTP probe.
+for (const [ticket, name, unit, key, port] of [
+  ["HOSTD-91", "Nachtlicht", "aqara-nightlight.service", "nachtlicht", 8765],
+  ["HOSTD-96", "Farbspiel", "farbspiel.service", "farbspiel", 8766],
+]) {
   const config = vm.runInNewContext(`${await readFile(join(repoRoot, "hosts/hsb1/config.js"), "utf8")}\nwindow.HOSTDASH_CONFIG`, { window: {} });
-  const service = config.services.find(service => service.name === "Nachtlicht");
-  check("(HOSTD-91) hsb1 has a Nachtlicht card", Boolean(service), service);
+  const service = config.services.find(service => service.name === name);
+  check(`(${ticket}) hsb1 has a ${name} card`, Boolean(service), service);
   if (service) {
-    const url = "http://hsb1.lan:8765/";
+    const url = `http://hsb1.lan:${port}/`;
     const target = core.resolveTarget(service, "http://hsb1.lan/");
     const model = core.serviceModel(service, target);
-    check("(HOSTD-91) Nachtlicht keeps its link, port and browser probe",
-      service.url === url && service.port === ":8765" && target === url && model.probeUrl === url, { service, target, model });
-    check("(HOSTD-91) Nachtlicht follows the dashboard hostname",
-      service.sameHost === true && core.resolveTarget(service, "http://10.0.0.5/") === "http://10.0.0.5:8765/", service);
+    check(`(${ticket}) ${name} keeps its link, port and browser probe`,
+      service.url === url && service.port === `:${port}` && target === url && model.probeUrl === url, { service, target, model });
+    check(`(${ticket}) ${name} follows the dashboard hostname`,
+      service.sameHost === true && core.resolveTarget(service, "http://10.0.0.5/") === `http://10.0.0.5:${port}/`, service);
     for (const [running, code, state, led, word] of [
       [true, 200, "running", "on", "status_running"],
       [false, 200, "stopped", "bad", "status_stopped"],
@@ -249,14 +252,14 @@ const live = status => ({ truth: "live", status });
       [true, 0, "fault", "bad", "noAnswer"],
     ]) {
       const derived = core.derive(model, live(artifact({
-        units: { "aqara-nightlight.service": { running } }, http: { nachtlicht: { code } },
+        units: { [unit]: { running } }, http: { [key]: { code } },
       })));
-      check(`(HOSTD-91) aqara-nightlight running=${running}, host HTTP ${code}: ${state}`,
+      check(`(${ticket}) ${unit} running=${running}, host HTTP ${code}: ${state}`,
         derived.s === state && derived.l === led && derived.word === word && derived.src === "host"
           && (code !== 503 || derived.vars.code === 503), derived);
     }
-    const missingUnit = core.derive(model, live(artifact({ http: { nachtlicht: { code: 200 } } })));
-    check("(HOSTD-91) HTTP alone cannot vouch for Nachtlicht without its unit row",
+    const missingUnit = core.derive(model, live(artifact({ http: { [key]: { code: 200 } } })));
+    check(`(${ticket}) HTTP alone cannot vouch for ${name} without its unit row`,
       missingUnit.l === "off" && missingUnit.src === "" && !core.runsPerHost(missingUnit), missingUnit);
   }
 }
