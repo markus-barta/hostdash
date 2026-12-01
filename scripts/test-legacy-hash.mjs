@@ -72,12 +72,12 @@ for (const origin of ["https://example.test/", "http://example.test:8080/"]) {
 equal(target("#///DEVICES/a%2fb", config), `${origin}#///DEVICES/a%2fb`, "router slash/case behavior and exact encoding");
 
 // Use the real config-selection function: a manifest must not inherit legacyHash.
-const selectedManifest = await vm.runInNewContext(`(${cut(html, "loadHostdashConfig")})()`, {
+const selectedManifest = await vm.runInNewContext(`${cut(html, "arrayOrEmpty")}\n${cut(html, "cleanNoCard")}\n(${cut(html, "loadHostdashConfig")})()`, {
   FALLBACK_CONFIG: config,
   objectOr: value => value || {},
   cleanPresentation: value => value || {},
   cleanContact: value => value || null,
-  loadManifestConfig: async () => ({ __source: "manifest-json", slug: "hsb0" }),
+  loadManifestConfig: async () => ({ __source: "manifest-json", slug: "hsb0", noCard: [] }),
 });
 equal(selectedManifest.legacyHash, undefined, "manifest selection drops fallback legacyHash");
 

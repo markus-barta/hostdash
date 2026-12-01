@@ -149,6 +149,15 @@ still supplies `presentation` and `contact` when its `slug` matches.
 The origin must be a canonical HTTP(S) origin root with a trailing slash and no credentials, query or fragment.
 Absent or malformed fields disable forwarding; manifest boards ignore it.
 
+The host config key `noCard: ["container-name", ...]` declares running containers
+intentionally left without a card; give each entry a comment explaining why.
+Both `config.js` and manifests accept this list, ignoring non-array values,
+empty strings and entries of other types; same-board manifests merge their exceptions
+with `config.js`, while a different board's exceptions stay separate.
+Keep entries unique and remove them when a card in the source config binds the
+container. hsb0 lists its own container because only the nixcfg package binds it
+to the In flight card.
+
 Remembered in `localStorage`: `hostdash.lang` and `hostdash.theme` (origin-wide),
 and per board `hostdash.<board>.wing`, `.zoom`, `.zoomMode` and `.density`.
 
@@ -232,6 +241,9 @@ guidance, search (`/`, Esc clears, a second Esc leaves), zoom (slider, steps, Fi
 itself loads nothing from another origin. Set `BROWSER_PATH` to use a different
 Chromium-compatible browser.
 
+The pinned service counts are 19 for hsb0 and 15 for csb0, including the passive
+Joe household stager and Push relay cards respectively.
+
 The `hsb1` manifest run adds test-local sentinels for all three host-truth
 bindings and explicit `passive: false`. It also runs the same refresh assertions
 as config mode against hsb1's real Mosquitto binding, so manifest sanitization
@@ -295,7 +307,15 @@ the code, in both languages.
 ## Host Status Artifact
 
 The board reads `./status/status.json` from the same origin, written on the host
-by `services.hostdash.status` in nixcfg. Schema `inspr.hostdash.status.v1`:
+by `services.hostdash.status` in nixcfg.
+
+Operator boards show one neutral, monospace “Without a card” / “Ohne Karte” row
+in the footer's Host card for sorted running containers without a `container`
+binding or a `noCard` exception; `httpKey` and `extra` do not bind containers.
+Family boards, empty results and missing, malformed or stale status evidence show
+no row, and this inventory never changes service evidence, verdicts or counts.
+
+Schema `inspr.hostdash.status.v1`:
 
 ```json
 {

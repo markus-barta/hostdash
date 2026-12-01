@@ -741,7 +741,7 @@ const STRINGS = {
     lg_on: "lit green: the host reports it running or its last run ok, or the service reports itself healthy", lg_ring: "green ring: reached from this browser, no host report",
     lg_split: "green in an amber ring: running per host, not reachable from here",
     lg_bad: "lit red: a failure was reported or measured", lg_off: "off: no evidence, so the page claims nothing",
-    idName: "Name", idOs: "System", idAddr: "Address", idTz: "Time zone", idCfg: "Config", idStatus: "Status file",
+    idName: "Name", idOs: "System", idAddr: "Address", idTz: "Time zone", idCfg: "Config", idStatus: "Status file", idNoCard: "Without a card",
     statusEvery: "every 60 s, older than 5 min does not count",
     helpF: "If something does not work or is unclear, {name} can help.",
     helpNeutral: "If something does not work or is unclear, ask whoever looks after this device.",
@@ -856,7 +856,7 @@ const STRINGS = {
     lg_on: "leuchtet grün: das Gerät meldet, dass der Dienst läuft oder zuletzt erfolgreich lief, oder der Dienst meldet sich selbst als gesund", lg_ring: "grüner Ring: von diesem Browser erreicht, kein Gerätestatus",
     lg_split: "grün mit gelbem Ring: läuft laut Gerät, von hier nicht erreichbar",
     lg_bad: "leuchtet rot: eine Störung wurde gemeldet oder gemessen", lg_off: "aus: kein Beleg – die Seite behauptet dann nichts",
-    idName: "Name", idOs: "System", idAddr: "Adresse", idTz: "Zeitzone", idCfg: "Konfiguration", idStatus: "Statusdatei",
+    idName: "Name", idOs: "System", idAddr: "Adresse", idTz: "Zeitzone", idCfg: "Konfiguration", idStatus: "Statusdatei", idNoCard: "Ohne Karte",
     statusEvery: "alle 60 s, älter als 5 Min. gilt nicht",
     helpF: "Wenn etwas nicht geht oder unklar ist: {name} hilft weiter.",
     helpNeutral: "Wenn etwas nicht geht oder unklar ist: bei der Person melden, die das Gerät betreut.",
@@ -980,6 +980,21 @@ const EvidenceCore = (() => {
     const ageSec = Math.max(0, Math.round(nowSec - generated));
     if (ageSec * 1000 > maxAgeMs) return { state: "stale", key: "staleStatus", ageSec, generated };
     return { state: "live", key: "liveStatus", ageSec, generated };
+  }
+
+  // Inventory only: a running container with no card is not a service health verdict.
+  // Only `container` binds a card here; HTTP and telemetry keys are separate evidence.
+  function unboundContainers(status, config, nowMs, maxAgeMs) {
+    if (judgeArtifact(status, nowMs, maxAgeMs).state !== "live" || !isObj(status.containers)) return [];
+    const raw = isObj(config) ? config : {};
+    const bound = new Set((Array.isArray(raw.services) ? raw.services : [])
+      .filter(isObj).map(service => service.container).filter(name => typeof name === "string"));
+    const excepted = new Set((Array.isArray(raw.noCard) ? raw.noCard : [])
+      .filter(name => typeof name === "string"));
+    return Object.keys(status.containers).filter(name => {
+      const entry = recordIn(status, "containers", name);
+      return entry?.running === true && !bound.has(name) && !excepted.has(name);
+    }).sort();
   }
 
   // A same-host `scheme` as origin/main's URL setter read it: what comes before the
@@ -1414,7 +1429,7 @@ const EvidenceCore = (() => {
     };
   }
 
-  return { judgeArtifact, resolveTarget, schemeOf, serviceModel, derive, aggregate, opens, runsPerHost, createProber, hostEntry, hostHttp, hostJob, codeOf, epochOf, CLOCK_SKEW_SEC };
+  return { judgeArtifact, unboundContainers, resolveTarget, schemeOf, serviceModel, derive, aggregate, opens, runsPerHost, createProber, hostEntry, hostHttp, hostJob, codeOf, epochOf, CLOCK_SKEW_SEC };
 })();
 // </evidence-core>
 
@@ -1754,6 +1769,7 @@ const isObject = value => value && typeof value === "object" && !Array.isArray(v
 const isHex = value => typeof value === "string" && /^#[0-9a-fA-F]{6}$/.test(value);
 const objectOr = value => isObject(value) ? value : {};
 const arrayOrEmpty = value => Array.isArray(value) ? value : [];
+const cleanNoCard = value => arrayOrEmpty(value).filter(name => typeof name === "string" && name.length > 0);
 const stringOr = (value, fallback = "") => typeof value === "string" ? value : fallback;
 const isLocalizable = value => typeof value === "string" ||
   (isObject(value) && Object.values(value).some(item => typeof item === "string"));
@@ -1864,6 +1880,7 @@ function manifestToConfig(manifest) {
     storageKey: stringOr(manifest.storageKey, `hostdash.${slug}`),
     host,
     meta: cleanMeta(manifest.meta),
+    noCard: cleanNoCard(manifest.noCard),
     palette: objectOr(manifest.palette),
     policy: objectOr(manifest.policy),
     presentation: cleanPresentation(manifest.presentation),
@@ -1890,10 +1907,12 @@ async function loadHostdashConfig() {
   const manifestConfig = await loadManifestConfig();
   if (manifestConfig) {
     // A nixcfg-generated manifest carries services, not presentation. The board's own
-    // config.js (same package, same slug) still supplies audience, density and contact.
+    // config.js (same package, same slug) still supplies audience, density, contact
+    // and inventory exceptions that the manifest generator may not support yet.
     const sameBoard = !fallback.slug || fallback.slug === manifestConfig.slug;
     return {
       ...manifestConfig,
+      noCard: [...new Set([...(sameBoard ? cleanNoCard(fallback.noCard) : []), ...manifestConfig.noCard])],
       presentation: { ...(sameBoard ? cleanPresentation(fallback.presentation) : {}), ...manifestConfig.presentation },
       contact: manifestConfig.contact || (sameBoard ? cleanContact(fallback.contact) : null),
     };
@@ -1902,6 +1921,7 @@ async function loadHostdashConfig() {
     return {
       __source: "config-js",
       ...FALLBACK_CONFIG,
+      noCard: cleanNoCard(fallback.noCard),
       presentation: cleanPresentation(fallback.presentation),
       contact: cleanContact(fallback.contact),
     };
@@ -2517,19 +2537,26 @@ function renderHost() {
   $("#rail").hidden = !SERVICES.length;
 }
 
+let footCache = "";
 function renderFoot() {
   const host = objectOr(CONFIG.host);
   const who = contactName();
   const li = (l, key) => `<li><span class="led" data-l="${l}" aria-hidden="true"></span><span>${esc(t(key))}</span></li>`;
   const row = (key, value, cls = "") => value ? `<dt>${esc(t(key))}</dt><dd${cls ? ` class="${cls}"` : ""}>${value}</dd>` : "";
   const address = [localize(host.fqdn), localize(host.ip)].filter(Boolean).map(esc).join(" · ");
-  $("#foot").innerHTML = `<section class="fcard"><h3>${esc(t("fLegend"))}</h3><ul class="legend">${li("on", "lg_on")}${li("ring", "lg_ring")}${li("split", "lg_split")}${li("bad", "lg_bad")}${li("off", "lg_off")}</ul></section>
+  const noCard = AUDIENCE === "operator"
+    ? EvidenceCore.unboundContainers(HOST_STATUS, { services: SERVICES.map(service => service.raw), noCard: CONFIG.noCard }, Date.now(), STATUS_MAX_AGE_MS) : [];
+  const html = `<section class="fcard"><h3>${esc(t("fLegend"))}</h3><ul class="legend">${li("on", "lg_on")}${li("ring", "lg_ring")}${li("split", "lg_split")}${li("bad", "lg_bad")}${li("off", "lg_off")}</ul></section>
     <section class="fcard"><h3>${esc(t("fHost"))}</h3><dl class="idl" id="meta">
       ${row("idName", esc([localize(host.name), localize(host.role)].filter(Boolean).join(" · ")))}
       ${row("idOs", esc(localize(host.os)))}${row("idAddr", address, "m")}
       ${row("idTz", esc(metaPlain().join(" · ")))}${row("idCfg", esc(metaCode().join(" · ")), "m")}
-      ${row("idStatus", `<span class="m">${esc(STATUS_PATH)}</span> · ${esc(t("statusEvery"))}`)}</dl></section>
+      ${row("idStatus", `<span class="m">${esc(STATUS_PATH)}</span> · ${esc(t("statusEvery"))}`)}
+      ${row("idNoCard", esc(noCard.join(" · ")), "m")}</dl></section>
     <section class="fcard"><h3>${esc(t("fHelp"))}</h3><p>${esc(AUDIENCE === "family" ? (who ? t("helpF", { name: who }) : t("helpNeutral")) : t("helpO"))}</p></section>`;
+  if (html === footCache) return;
+  footCache = html;
+  $("#foot").innerHTML = html;
 }
 
 // ── APPEARANCE AND ACCENT ─────────────────────────────────────────────────────
@@ -2778,6 +2805,7 @@ async function sweep() {
       refresh(service);
     });
     renderSummary();
+    renderFoot();
   } finally {
     sweepRunning = false;
   }

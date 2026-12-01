@@ -90,6 +90,7 @@ export const INVENTORY = {
   fLegend: ["none", "always (footer)"], fHost: ["none", "always (footer)"], fHelp: ["none", "always (footer)"],
   idName: ["none", "footer host facts"], idOs: ["none", "footer host facts"], idAddr: ["none", "footer host facts"],
   idTz: ["none", "footer host facts"], idCfg: ["none", "footer host facts"], idStatus: ["none", "footer host facts"],
+  idNoCard: ["evidence detail", "operator footer only: live artifact lists running containers without a container binding or noCard exception (unboundContainers)"],
   statusEvery: ["none", "always (footer: the artifact contract, 60 s, 5 min limit)"],
   helpF: ["none", "family footer with a contact (renderFoot)"],
   helpNeutral: ["none", "family footer without a contact (renderFoot)"],
