@@ -31,6 +31,7 @@ window.HOSTDASH_CONFIG = {
     { wing: "home", name: "opusweb", container: "opusweb", purpose: "OPUS greenNet EnOcean control", icon: "sliders", url: "http://hsb1.lan:3102/", sameHost: true, port: ":3102" },
     { wing: "home", name: "Matter Server", container: "matter-server", purpose: "Matter/Thread controller for HA", icon: "hexagon", passive: true, foot: ":5580 api · no UI" },
     { wing: "home", name: "Nachtlicht", unit: "aqara-nightlight.service", httpKey: "nachtlicht", purpose: "Aqara night light & sounds", icon: "moon", url: "http://hsb1.lan:8765/", sameHost: true, port: ":8765" },
+    { wing: "home", name: "Farbspiel", unit: "farbspiel.service", httpKey: "farbspiel", purpose: "Colours for the dining room lamps", icon: "sun", url: "http://hsb1.lan:8766/", sameHost: true, port: ":8766" },
 
     { wing: "media", name: "Plex", container: "plex", purpose: "Media library & streaming", icon: "logo-plex", url: "http://hsb1.lan:32400/web", sameHost: true, port: ":32400", path: "/web" },
     { wing: "media", name: "pixdcon", container: "pixdcon2-edge", httpKey: "pixdcon", purpose: "Pixoo pixel-display controller", icon: "logo-pixdcon", url: "http://hsb1.lan:8080/", sameHost: true, port: ":8080" },
