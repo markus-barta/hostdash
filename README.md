@@ -360,6 +360,58 @@ failing browser probe as `Unreachable` with a green core in an amber ring and
 "HTTP 200 on the host" in its evidence: running and answering, just not reachable
 from here. Omit the section entirely and every card falls back to probe-only behavior.
 
+### Optional service export
+
+The separate `exporter` flake output reads the **deployed** board directory and
+its local status file. It makes no requests. The six web packages and the
+standalone board do not depend on the command or on a central server.
+
+```sh
+exporter=$(nix build --no-link --print-out-paths .#exporter)
+"$exporter/bin/hostdash-export-services" "$board_dir" "$status_file" "$host"
+```
+
+Set `board_dir` to the directory containing the served `config.js` or
+`manifest.json`, `status_file` to the generator's `status.json`, and `host`
+to the expected host name. Use regular files, each at most 1 MiB. A valid v1
+manifest takes precedence. The fallback parser accepts the shipped assignment
+of a data literal with double-quoted strings, unquoted identifier keys,
+comments and trailing commas. It never evaluates a supplied script.
+
+On success stdout contains one UTF-8 JSON document of at most 64 KiB.
+
+```json
+{
+  "schema": "inspr.hostdash.services.v1",
+  "host": "node-a",
+  "generated": 1786208496,
+  "services": [
+    { "id": "svc-0123456789abcdef", "group": "Network", "name": "Resolver", "state": "running" }
+  ]
+}
+```
+
+The service list contains 1–128 displayed cards in board order. The ID is
+`svc-` plus the first 16 hex digits of SHA-256 over the UTF-8 JSON array
+`[host, wing ID, English display name]` serialized with `JSON.stringify`.
+Renaming a card or moving it to another wing changes its identity. Review the
+host, group and service names for fleet visibility before opting in. Labels
+are bounded to 96 UTF-8 bytes. The command omits links, addresses, purposes,
+probe targets, raw records and browser reachability.
+
+The bundled evidence core supplies `running`, `ok` (last run succeeded),
+`stopped`, `fault`, `muted` or `unknown`. An unsupported or unmeasured
+verdict stays unknown. The source timestamp is preserved. A report aged
+300 seconds or more, over 120 seconds ahead, missing its host, or for a
+different host fails the export. An invalid input or ambiguous identity also
+produces a nonzero exit with a generic diagnostic and no snapshot.
+
+Run the exporter as a separate unprivileged process. Publish successful
+output by atomic rename into a dedicated directory mounted read-only by the
+beacon. Expire the original timestamp even if the beacon keeps reporting.
+Deploy a compatible receiver before enabling this optional beacon input.
+Disabling the export leaves the host's own status generator and board intact.
+
 ## JoeDesk
 
 [JoeDesk](https://github.com/markus-barta/joedesk) is independently maintained
@@ -375,6 +427,7 @@ Before pushing or redeploying, run:
 ```bash
 scripts/check-package.sh
 node scripts/test-evidence.mjs
+node scripts/test-export-services.mjs
 node scripts/test-claims.mjs
 node scripts/test-legacy-hash.mjs
 node scripts/test-signin.mjs
