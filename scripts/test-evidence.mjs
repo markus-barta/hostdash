@@ -266,7 +266,8 @@ const live = status => ({ truth: "live", status });
     check(`(HOSTD-95 L3) ${host} source config noCard never overlaps a card container`, Array.isArray(noCard) && noCard.every(name => !cfg.services.some(service => service.container === name)), noCard);
     const own = ownContainers[host];
     if (own) {
-      check(`(HOSTD-95) ${host} covers its own board container`, noCard.includes(own));
+      // By an exception, or by a card for a page this nginx serves (hsb8's /strom/, HOSTD-98).
+      check(`(HOSTD-95) ${host} covers its own board container`, noCard.includes(own) || cfg.services.some(service => service.container === own));
     }
     if (host === "hsb0") {
       const status = artifact({ containers: { [own]: { running: true } } });
