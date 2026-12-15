@@ -1,9 +1,6 @@
 window.HOSTDASH_CONFIG = {
   slug: "hsb8",
   storageKey: "hostdash.hsb8",
-  noCard: [
-    "hsb8-home", // This board's own nginx container.
-  ],
   presentation: { audience: "family", density: "tiles" },
   contact: { name: "Markus" },
   host: {
@@ -30,6 +27,8 @@ window.HOSTDASH_CONFIG = {
     { wing: "network", name: "AdGuard Home", unit: "adguardhome.service", purpose: { en: "Local DNS, DHCP, filtering, and leases", de: "Lokales DNS, Adressvergabe (DHCP) und Werbefilter" }, icon: "logo-adguard", url: "http://hsb8.lan:3000/", sameHost: true, port: ":3000" },
 
     { wing: "home", name: "Home Assistant", container: "homeassistant", purpose: { en: "Parents' home automation hub", de: "Zentrale der Hausautomation" }, icon: "logo-ha", url: "http://hsb8.lan:8123/", sameHost: true, port: ":8123" },
+    // Static page served by this board's own nginx (OPS-1050), so its container is this card's evidence.
+    { wing: "home", name: { en: "Electricity", de: "Strom" }, container: "hsb8-home", purpose: { en: "Electricity bill, month by month and day by day", de: "Stromrechnung, Monat für Monat und Tag für Tag" }, icon: "file-text", url: "http://hsb8.lan/strom/", sameHost: true, path: "/strom/" },
     { wing: "home", name: "Mosquitto", container: "mosquitto", purpose: { en: "MQTT broker for local automations", de: "Nachrichtenzentrale (MQTT) für die Hausautomation" }, icon: "logo-mqtt", passive: true, foot: { en: ":1883 · broker", de: ":1883 · Broker" } },
 
     { wing: "ops", name: "pharos-beacon", container: "pharos-beacon", purpose: { en: "Host status to pharosd on csb1", de: "Meldet den Gerätestatus an pharosd auf csb1" }, icon: "radar", passive: true, foot: { en: "beacon · outbound only", de: "Beacon · nur ausgehend" } },

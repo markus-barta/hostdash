@@ -79,8 +79,8 @@ const defaults = {
     selfReportKey: "babycam",
   },
   hsb8: {
-    cards: 5,
-    total: 5,
+    cards: 6,
+    total: 6,
     audience: "family",
     density: "tiles",
     searchName: "Home Assistant",
@@ -89,6 +89,9 @@ const defaults = {
     sameHostService: "Home Assistant",
     sameHostPort: "8123",
     sameHostPath: "/",
+    // The electricity page is served by hsb8-home's own nginx (OPS-1050).
+    pathOnlyService: "Electricity",
+    pathOnlyPath: "/strom/",
     staticServices: {},
     truthContainer: "mosquitto",
     truthCard: "Mosquitto",
@@ -97,6 +100,7 @@ const defaults = {
     bindings: {
       "AdGuard Home": { unit: "adguardhome.service" },
       "Home Assistant": { container: "homeassistant" },
+      Electricity: { container: "hsb8-home" },
       Mosquitto: { container: "mosquitto" },
       "pharos-beacon": { container: "pharos-beacon" },
       "Container updates": { unit: "compose-hsb8-update.timer" },
