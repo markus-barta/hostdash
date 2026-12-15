@@ -97,6 +97,20 @@
             host = "csb1";
             metaDescription = "HostDash service dashboard for csb1";
           };
+          # Standalone offline command. No runtime or fleet dependency in the
+          # web root. The evidence code comes from this immutable package, not
+          # the board directory supplied by a caller.
+          exporter = pkgs.runCommand "hostdash-export-services" { } ''
+            install -Dm644 ${./scripts/export-services.mjs} "$out/lib/scripts/export-services.mjs"
+            install -Dm644 ${./scripts/page-source.mjs} "$out/lib/scripts/page-source.mjs"
+            install -Dm644 ${./public/index.html} "$out/lib/public/index.html"
+            mkdir -p "$out/bin"
+            cat > "$out/bin/hostdash-export-services" <<EOF
+            #!${pkgs.runtimeShell}
+            exec ${pkgs.nodejs}/bin/node "$out/lib/scripts/export-services.mjs" "\$@"
+            EOF
+            chmod +x "$out/bin/hostdash-export-services"
+          '';
         in
         {
           inherit
@@ -106,6 +120,7 @@
             hsb1
             hsb8
             hsb9
+            exporter
             ;
           default = hsb1;
         }

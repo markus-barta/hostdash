@@ -66,4 +66,20 @@ source_hash="$(sha256sum "${repo}/hosts/hsb0/config.js" | cut -c1-16)"
 grep -Fq "<script src=\"./config.js?v=${served_hash}\"></script>" "${override_pkg}/index.html" ||
   fail "hsb0 override: index.html does not version config.js by the overridden content (stamped before the override?)"
 
-echo "check-package: ok (${#hosts[@]} host packages, config.js versioned by served content incl. a downstream override, hsb0 override anchors intact, no retired joe subtree)"
+# The collector needs the served declaration, including overrides. A missing
+# binding must remain unknown even if other services in the group are green.
+exporter="$(nix build --no-link --print-out-paths "${repo}#exporter")/bin/hostdash-export-services"
+[[ -x "$exporter" ]] || fail "offline exporter is missing"
+fixture="$(mktemp -d)"
+trap 'unlink "$fixture/status.json"; rmdir "$fixture"' EXIT
+printf '{"schema":"inspr.hostdash.status.v1","version":1,"host":"hsb0","generated":%s,"containers":{},"units":{"adguardhome.service":{"running":true}}}\n' \
+  "$(date +%s)" > "$fixture/status.json"
+"$exporter" "$override_pkg" "$fixture/status.json" hsb0 | jq -e '
+  .schema == "inspr.hostdash.services.v1" and .host == "hsb0" and
+  (.services | length == 19) and
+  any(.services[]; .name == "In flight (override)" and .state == "unknown") and
+  any(.services[]; .name == "AdGuard Home" and .state == "running")
+' > /dev/null || fail "packaged exporter did not use the served board and reported evidence"
+
+node "${repo}/scripts/test-export-services.mjs"
+echo "check-package: ok (${#hosts[@]} host packages, downstream override, offline service exporter, no retired joe subtree)"
